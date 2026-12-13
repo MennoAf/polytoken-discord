@@ -1074,6 +1074,78 @@ class BridgeClient(discord.Client):
             )
 
         @self.tree.command(
+            name="clear", description="Clear this conversation's live context (binding and session stay)"
+        )
+        async def clear(interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.clear_context(interaction.channel_id)
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
+            name="rewind", description="Rewind the conversation to an earlier point"
+        )
+        async def rewind(
+            interaction: discord.Interaction,
+            index: int | None = None,
+            prompt_id: str | None = None,
+        ) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.rewind(
+                interaction.channel_id, to_message_index=index, to_prompt_id=prompt_id
+            )
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
+            name="jobs", description="List this session's background jobs"
+        )
+        async def jobs(interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.jobs(interaction.channel_id)
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
+            name="job",
+            description="Peek output, read the result, or cancel a background job",
+        )
+        @app_commands.choices(
+            action=[
+                app_commands.Choice(name="peek", value="peek"),
+                app_commands.Choice(name="result", value="result"),
+                app_commands.Choice(name="cancel", value="cancel"),
+            ]
+        )
+        async def job(
+            interaction: discord.Interaction, handle: str, action: str
+        ) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.job(
+                interaction.channel_id, handle, action
+            )
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
+            name="subagent", description="Preview a subagent's recent activity"
+        )
+        async def subagent(interaction: discord.Interaction, handle: str) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.subagent(interaction.channel_id, handle)
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
+            name="unsend", description="Take back the newest queued message"
+        )
+        async def unsend(interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.unsend(interaction.channel_id)
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(name="title", description="Set this session's title")
+        async def title(interaction: discord.Interaction, name: str) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.set_title(interaction.channel_id, name)
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
             name="compact",
             description="Compact this conversation's context (daemon-side)",
         )

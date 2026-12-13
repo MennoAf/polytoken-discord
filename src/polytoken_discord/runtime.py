@@ -23,6 +23,7 @@ from .config import (
 )
 from .runtime_types import CompactionStart
 from pathlib import Path
+from urllib.parse import quote, urlencode
 from typing import Any
 from urllib.parse import quote
 
@@ -999,6 +1000,79 @@ class PolytokenRuntime:
                 code="invalid_compaction_response",
             )
         return CompactionStart(*values)
+
+    async def clear_context(self, session: Session) -> None:
+        await self._request_json(session, "POST", "/clear", body={})
+
+    async def rewind(
+        self,
+        session: Session,
+        *,
+        to_message_index: int | None = None,
+        to_prompt_id: str | None = None,
+    ) -> None:
+        body: dict[str, Any] = {"domains": ["conversation"]}
+        if to_message_index is not None:
+            body["to_message_index"] = to_message_index
+        if to_prompt_id is not None:
+            body["to_prompt_id"] = to_prompt_id
+        await self._request_json(session, "POST", "/rewind", body=body)
+
+    async def jobs(self, session: Session) -> list:
+        raw = await self._request_json(session, "GET", "/jobs")
+        if not isinstance(raw, list):
+            raise RuntimeIncompatible(
+                "Invalid native job listing.", code="invalid_cli_output"
+            )
+        return raw
+
+    async def job(self, session: Session, handle: str) -> dict:
+        return await self._request_json(session, "GET", f"/job/{quote(handle)}")
+
+    async def cancel_job(self, session: Session, handle: str) -> None:
+        await self._request_json(
+            session, "POST", f"/job/{quote(handle)}/cancel", body={}
+        )
+
+    async def job_output(
+        self,
+        session: Session,
+        handle: str,
+        *,
+        channel: str = "stdout",
+        offset: int = 0,
+        limit: int = 3000,
+    ) -> dict:
+        query = urlencode({"channel": channel, "offset": offset, "limit": limit})
+        return await self._request_json(
+            session, "GET", f"/job/{quote(handle)}/output?{query}"
+        )
+
+    async def job_result(self, session: Session, handle: str) -> dict:
+        return await self._request_json(
+            session, "GET", f"/job/{quote(handle)}/result"
+        )
+
+    async def subagent_history(
+        self, session: Session, handle: str, *, limit: int = 6
+    ) -> list:
+        query = urlencode({"limit": limit})
+        raw = await self._request_json(
+            session, "GET", f"/subagent/{quote(handle)}/history?{query}"
+        )
+        if not isinstance(raw, list):
+            raise RuntimeIncompatible(
+                "Invalid native subagent history.", code="invalid_cli_output"
+            )
+        return raw
+
+    async def unsend_newest_input(self, session: Session, *, content: str) -> dict:
+        return await self._request_json(
+            session, "DELETE", "/turn/input/newest", body={"content": content}
+        )
+
+    async def set_title(self, session: Session, title: str) -> dict:
+        return await self._request_json(session, "POST", "/title", body={"title": title})
 
     @staticmethod
     def _selection_change(raw: JsonObject) -> SelectionChange:

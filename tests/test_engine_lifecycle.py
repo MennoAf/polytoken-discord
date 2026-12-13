@@ -60,6 +60,8 @@ class FakeRuntime:
         self.submit_error = None
         self.compact_calls = []
         self.compact_error = None
+        self.calls = []
+        self.jobs_fixture = []
 
     async def start(self, project):
         self.start_calls += 1
@@ -90,6 +92,63 @@ class FakeRuntime:
         if self.compact_error is not None:
             raise self.compact_error
         return CompactionStart("compaction-1", "cursor-a", "cursor-a")
+
+    async def clear_context(self, session):
+        self.calls.append("clear")
+
+    async def rewind(self, session, *, to_message_index=None, to_prompt_id=None):
+        self.calls.append(("rewind", to_message_index, to_prompt_id))
+
+    async def jobs(self, session):
+        return list(self.jobs_fixture)
+
+    async def job(self, session, handle):
+        return {
+            "handle": handle,
+            "kind": "shell",
+            "status": {"status": "running"},
+            "tool_name": "bash",
+        }
+
+    async def cancel_job(self, session, handle):
+        self.calls.append(("cancel-job", handle))
+
+    async def job_output(self, session, handle, *, channel="stdout", offset=0, limit=3000):
+        return {
+            "handle": handle,
+            "channel": channel,
+            "offset": 0,
+            "limit": limit,
+            "total": 12,
+            "content": "line one\nline two",
+        }
+
+    async def job_result(self, session, handle):
+        return {"handle": handle, "status": {"status": "completed"}, "content": "result text", "is_error": False}
+
+    async def subagent_history(self, session, handle, *, limit=6):
+        return [
+            {
+                "body": {
+                    "type": "assistant_message",
+                    "blocks": [{"type": "text", "text": {"text": "working on it", "truncated": False}}],
+                }
+            }
+        ]
+
+    async def unsend_newest_input(self, session, *, content):
+        self.calls.append(("unsend", content))
+        return {"dequeued_item": {"content": content}, "items": [], "queue_revision": 2}
+
+    async def set_title(self, session, title):
+        self.calls.append(("title", title))
+        return {
+            "title": title,
+            "overridden": True,
+            "title_applied": True,
+            "resulting_cursor": None,
+            "target_revision": None,
+        }
 
     async def snapshot(self, session):
         return self.state

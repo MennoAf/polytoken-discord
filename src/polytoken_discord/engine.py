@@ -908,6 +908,12 @@ class Engine:
             f"State: {snapshot.turn.phase if snapshot and snapshot.turn else 'idle or stopped'}",
             f"Queue: {counts or 'empty'}",
         ]
+        usage = ((snapshot.raw if snapshot else {}).get("context") or {}).get("usage") or {}
+        used, limit = usage.get("used_tokens"), usage.get("limit_tokens")
+        if isinstance(used, int) and isinstance(limit, int) and limit > 0:
+            lines.append(
+                f"Context: {used:,}/{limit:,} tokens ({used * 100 // limit}%)"
+            )
         if await self.store.dead_outbox_rows(binding["channel_id"], limit=1):
             lines.append(
                 "Undeliverable Discord output is parked. Use /queue and /redrive."
@@ -993,6 +999,153 @@ class Engine:
             return (
                 f"Compaction queued ({started.compaction_id[:12]}…). Context usage drops as the daemon finishes; this conversation continues unchanged."
             )
+
+    async def clear_context(self, channel_id: int) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            snapshot = await self._reconcile(row, connection)
+            queue = (snapshot.raw.get("queue") or {}).get("items") or []
+            if snapshot.busy or snapshot.pending_interrogatives or queue:
+                raise BusySession(
+                    "Polytoken cannot clear context now. Finish the current turn; queued messages must be unsent (or cancelled) first."
+                )
+            await self.runtime.clear_context(connection)
+            self._history.pop(row["id"], None)
+            self._history_marks.pop(row["id"], None)
+            self.snapshots.pop(row["id"], None)
+            return (
+                "Context cleared. The session, binding, and queued work stay; earlier turns are gone from live context."
+            )
+
+    async def rewind(
+        self,
+        channel_id: int,
+        to_message_index: int | None = None,
+        to_prompt_id: str | None = None,
+    ) -> str:
+        if to_message_index is None and not to_prompt_id:
+            raise ValueError("Give an index or a prompt id to rewind to.")
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            snapshot = await self._reconcile(row, connection)
+            if snapshot.busy or snapshot.pending_interrogatives:
+                raise BusySession(
+                    "Polytoken cannot rewind now. Finish the current turn or question first."
+                )
+            await self.runtime.rewind(
+                connection,
+                to_message_index=to_message_index,
+                to_prompt_id=to_prompt_id,
+            )
+            self._history.pop(row["id"], None)
+            self._history_marks.pop(row["id"], None)
+            self.snapshots.pop(row["id"], None)
+            target = (
+                f"message index {to_message_index}"
+                if to_message_index is not None
+                else f"prompt {to_prompt_id}"
+            )
+            return f"Rewound to {target}. Discarded turns are gone from live context."
+
+    async def jobs(self, channel_id: int) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            jobs = await self.runtime.jobs(connection)
+        if not jobs:
+            return "No background jobs."
+        lines = []
+        for job in jobs[:10]:
+            handle = job.get("handle", "?")
+            kind = job.get("kind", "?")
+            status = job.get("status")
+            status_text = (
+                status.get("status", "?") if isinstance(status, dict) else str(status)
+            )
+            progress = job.get("subagent_progress") or job.get("tool_name") or ""
+            lines.append(f"{handle} — {kind} — {status_text} — {progress}"[:150])
+        if len(jobs) > 10:
+            lines.append(f"…and {len(jobs) - 10} more.")
+        lines.append("Peek, read, or cancel with /job handle:<handle> action:<choice>.")
+        return "\n".join(lines)
+
+    async def job(
+        self, channel_id: int, handle: str, action: str
+    ) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            if action == "peek":
+                page = await self.runtime.job_output(connection, handle, limit=1500)
+                content = str(page.get("content", ""))[-1500:]
+                total = page.get("total")
+                return (
+                    f"Job {handle} output (showing the tail of {total} chars):\n{content}"
+                    if content
+                    else f"Job {handle} has no output yet."
+                )
+            if action == "result":
+                result = await self.runtime.job_result(connection, handle)
+                flag = "ERROR" if result.get("is_error") else "ok"
+                content = str(result.get("content", ""))[:1500]
+                return f"Job {handle} result ({flag}):\n{content}"
+            if action == "cancel":
+                await self.runtime.cancel_job(connection, handle)
+                return f"Cancellation requested for job {handle}."
+        raise ValueError("Action must be peek, result, or cancel.")
+
+    async def subagent(self, channel_id: int, handle: str) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            history = await self.runtime.subagent_history(connection, handle)
+        lines = []
+        for message in history[-6:]:
+            body = message.get("body", {}) if isinstance(message, dict) else {}
+            for block in body.get("blocks", []):
+                if block.get("type") == "text":
+                    text = (block.get("text") or {}).get("text", "")
+                    if text.strip():
+                        lines.append(text[:300])
+        return (
+            "\n---\n".join(lines)
+            or f"Subagent {handle} has no text history yet."
+        )[:1900]
+
+    async def unsend(self, channel_id: int) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            snapshot = await self._reconcile(row, connection)
+            items = (snapshot.raw.get("queue") or {}).get("items") or []
+            if not items:
+                return "No queued messages to unsend."
+            newest = items[-1]
+            content = newest.get("content") if isinstance(newest, dict) else None
+            if not isinstance(content, str):
+                raise ValueError(
+                    "The newest queued item could not be confirmed; inspect /queue first."
+                )
+            result = await self.runtime.unsend_newest_input(connection, content=content)
+            remaining = result.get("items") or []
+            preview = content[:80]
+            return (
+                f"Unsent: {preview!r}. {len(remaining)} message(s) remain queued."
+            )
+
+    async def set_title(self, channel_id: int, title: str) -> str:
+        title = title.strip()
+        if not title or len(title) > 100:
+            raise ValueError("Titles are 1-100 characters.")
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            result = await self.runtime.set_title(connection, title)
+        applied = result.get("title_applied")
+        note = "" if applied in (True, None) else " (queued; applies when the turn ends)"
+        return f"Session title set to {result.get('title', title)!r}{note}."
 
     async def _bound_session(self, channel_id: int) -> dict:
         binding = await self.store.get_binding(channel_id, active_only=False)
