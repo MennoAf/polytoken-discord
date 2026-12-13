@@ -27,6 +27,24 @@ Discord application, virtual environment, and systemd user service. Skip its
 initial OS section if the Pi already has working 64-bit Raspberry Pi OS and
 remote access.
 
+### macOS (fork addition)
+
+This fork adds a launchd path for running the bridge on a Mac:
+
+```bash
+scripts/install-macos-service.sh           # install; prints the load command
+scripts/install-macos-service.sh --start   # install and load
+scripts/install-macos-service.sh --unload  # defeat KeepAlive for maintenance
+```
+
+It expects the bridge virtual environment at
+`~/.local/share/polytoken-discord/venv`, configuration at
+`~/.config/polytoken-discord/config.toml`, and variables (including the
+Discord token) in `~/.config/polytoken-discord/environment`. The generated
+agent is `~/Library/LaunchAgents/local.polytoken-discord.plist` with logs at
+`~/Library/Logs/polytoken-discord.log`. The installer never loads the agent
+on its own.
+
 The bridge configuration is [config.example.toml](config.example.toml). It names
 the allowed guild and operators, the Polytoken executable and version, the
 session limit, and the roots containing your project folders. Explicit project
