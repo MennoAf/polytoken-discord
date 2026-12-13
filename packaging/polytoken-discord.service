@@ -1,0 +1,22 @@
+[Unit]
+Description=Polytoken Discord bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment="PATH=%h/.local/bin:%h/.local/share/polytoken-discord/venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=%h/.config/polytoken-discord/environment
+ExecStart=%h/.local/share/polytoken-discord/venv/bin/polytoken-discord --config %h/.config/polytoken-discord/config.toml serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

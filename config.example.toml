@@ -1,0 +1,34 @@
+# Copy to ~/.config/polytoken-discord/config.toml and replace the Discord IDs.
+# Provider/model settings belong in Polytoken's own configuration.
+
+[discord]
+guild_id = 123456789012345678
+owner_ids = [123456789012345679]
+token_env = "DISCORD_BOT_TOKEN"
+
+[runtime]
+# Use an absolute path. This example uses the dedicated Linux account polybot.
+binary = "/home/polybot/.local/bin/polytoken"
+expected_version = "0.9.11"
+max_sessions = 3
+cli_timeout_seconds = 180
+
+[storage]
+path = "~/.local/state/polytoken-discord/state.db"
+
+# /pin lists discovered projects and creates or reuses a dedicated channel.
+# Only the configured roots are scanned; paths cannot be supplied from Discord.
+[discovery]
+refresh_seconds = 30
+max_projects = 200
+max_entries = 5000
+
+[discovery.roots.code]
+path = "~/projects"
+# 1 means immediate child directories; the maximum is 3.
+depth = 1
+
+# Optional explicit projects can also live outside the discovery roots.
+# [projects.weft]
+# path = "/home/polybot/other-code/weft"
+# label = "Weft"
