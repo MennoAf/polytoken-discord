@@ -232,9 +232,12 @@ lingering; the runtime account installs and operates the user service.
 
 ## Compatibility and release discipline
 
-The initial compatibility target is Polytoken 0.9.11. Current online docs may
-describe a newer release, so inspect the target binary's `print commands`,
-`print openapi`, and event schemas when changing the adapter.
+The compatibility target is the Polytoken 0.10 contract series, pinned at
+0.10.3, with the historical 0.9 exports bundled for reference. Patch releases
+inside the series are accepted automatically. When a new minor series ships,
+run `scripts/check-contracts.sh <candidate-binary>`, review the diff, export
+its contracts under `contracts/<version>/`, and add the series to
+`SUPPORTED_CONTRACT_SERIES` before changing `expected_version`.
 
 An update needs three distinct checks: local bridge tests, contract validation
 against the candidate binary, and a real session exercise. The real exercise

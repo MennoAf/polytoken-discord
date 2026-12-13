@@ -188,15 +188,16 @@ not need to be added to the system-wide environment.
 
 ```bash
 curl -fsS https://get.polytoken.dev -o "$HOME/install-polytoken.sh"
-PT_VERSION=0.9.11 PT_INSTALL_DIR="$HOME/.local/bin" \
+PT_VERSION=0.10.3 PT_INSTALL_DIR="$HOME/.local/bin" \
   bash "$HOME/install-polytoken.sh"
 polytoken --version
 ```
 
 The [official installer](https://docs.polytoken.dev/installation/) selects the
-Linux ARM64 binary and verifies its published checksum. Version 0.9.11 is the
-bridge's initial pinned target. Installing the channel's newest version later
-requires a compatibility check first.
+Linux ARM64 binary and verifies its published checksum. Version 0.10.3 is the
+bridge's pinned target. Patch releases inside the 0.10 series are accepted
+automatically; installing a new minor series later requires a compatibility
+check first (`scripts/check-contracts.sh`).
 
 Configure your provider and default model as this account:
 
@@ -278,7 +279,7 @@ chmod 600 "$HOME/.config/polytoken-discord/config.toml"
 nano "$HOME/.config/polytoken-discord/config.toml"
 ```
 
-Set the real guild and owner IDs. Keep `runtime.expected_version = "0.9.11"`.
+Set the real guild and owner IDs. Keep `runtime.expected_version = "0.10.3"`.
 Set `runtime.binary` to `/home/polybot/.local/bin/polytoken`. The example
 `[discovery.roots.code]` points at `~/projects`; edit it if your code lives
 elsewhere. The bridge refreshes immediate child folders every 30 seconds by
@@ -468,7 +469,7 @@ The old bind-current `/pin project:...` workflow is now `/bind project:...`;
 Polytoken supports selecting a specific version:
 
 ```bash
-polytoken update --channel stable --target-version 0.9.11
+polytoken update --channel stable --target-version 0.10.3
 ```
 
 Change the pin only after validating the candidate. Refer to [Polytoken's

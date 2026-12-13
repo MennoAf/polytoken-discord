@@ -140,7 +140,9 @@ async def daemon(tmp_path: Path):
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     port = runner.addresses[0][1]
-    runtime = PolytokenRuntime("polytoken", http_timeout=2)
+    runtime = PolytokenRuntime(
+        "polytoken", expected_version="0.9.11", http_timeout=2
+    )
     session = Session(
         SESSION_ID,
         tmp_path,
@@ -635,7 +637,10 @@ async def native_daemon(tmp_path: Path):
     """Opt-in real daemon with a loopback mock; never read provider credentials."""
     configured_binary = os.environ.get("POLYTOKEN_TEST_BINARY")
     if not configured_binary:
-        pytest.skip("Set POLYTOKEN_TEST_BINARY to a verified 0.9.11 executable.")
+        pytest.skip(
+            "Set POLYTOKEN_TEST_BINARY to a real binary in a supported contract "
+            "series (for example 0.10.3)."
+        )
     binary = await asyncio.to_thread(Path(configured_binary).resolve, strict=True)
     root = tmp_path
     for name in ("config", "project", "sessions", "logs"):

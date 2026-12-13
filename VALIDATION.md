@@ -10,9 +10,12 @@ user's Raspberry Pi. The intended host is a Raspberry Pi 4 with 8 GB RAM,
 64-bit Raspberry Pi OS Lite, and cloud model access.
 
 The deployment dependency lock targets Python **3.12**. The runtime adapter
-accepts Polytoken **0.9.11** only. Updating Polytoken requires rerunning and,
-where necessary, updating the compatibility tests. Editing the expected version
-alone does not establish compatibility with a different daemon.
+accepts the Polytoken **0.10 contract series** (pinned at 0.10.3) plus the
+historical 0.9 series; patch releases inside a series are accepted
+automatically. Supporting a new minor series requires rerunning and, where
+necessary, updating the compatibility tests via `scripts/check-contracts.sh`.
+Editing the expected version alone does not establish compatibility with a
+different daemon.
 
 ## Corrections to the previous validation claim
 

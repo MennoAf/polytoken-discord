@@ -23,7 +23,8 @@ token_env = "DISCORD_BOT_TOKEN"
 
 [runtime]
 binary = "~/.local/bin/polytoken"
-expected_version = "0.9.11"
+# Patch releases within a supported series are accepted automatically.
+expected_version = "0.10.3"
 max_sessions = 3
 cli_timeout_seconds = 180
 

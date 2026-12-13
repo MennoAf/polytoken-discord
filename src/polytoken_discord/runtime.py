@@ -16,6 +16,11 @@ import re
 import stat
 import uuid
 from collections.abc import AsyncIterator, Mapping
+from .config import (
+    DEFAULT_EXPECTED_VERSION,
+    SUPPORTED_CONTRACT_SERIES,
+    contract_series,
+)
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -500,7 +505,7 @@ class PolytokenRuntime:
         self,
         binary: str | Path,
         *,
-        expected_version: str = "0.9.11",
+        expected_version: str = DEFAULT_EXPECTED_VERSION,
         config_dir: str | Path | None = None,
         cli_timeout: float = 180,
         http_timeout: float = 30,
@@ -509,11 +514,15 @@ class PolytokenRuntime:
         max_history_bytes: int = 64 * 1024 * 1024,
         environment: Mapping[str, str] | None = None,
     ) -> None:
-        if expected_version != "0.9.11":
+        series = contract_series(expected_version)
+        if series not in SUPPORTED_CONTRACT_SERIES:
             raise RuntimeIncompatible(
-                "This adapter has a verified contract only for Polytoken 0.9.11.",
+                "This adapter has a verified native contract only for series "
+                f"{', '.join(SUPPORTED_CONTRACT_SERIES)}. Series {series} needs "
+                "scripts/check-contracts.sh validation and a contracts export first.",
                 code="unsupported_release",
             )
+        self._contract_series = series
         if (
             min(
                 cli_timeout,
@@ -646,10 +655,10 @@ class PolytokenRuntime:
         async with self._version_lock:
             if not self._version_checked:
                 value = (await self._run_cli("--version")).strip()
-                if value != f"polytoken {self.expected_version}":
+                if not value.startswith(f"polytoken {self._contract_series}."):
                     raise RuntimeIncompatible(
-                        "The configured binary does not match supported Polytoken "
-                        f"{self.expected_version}.",
+                        "The configured binary does not match supported contract "
+                        f"series {self._contract_series}: {value!r}.",
                         code="binary_version",
                     )
                 self._version_checked = True
@@ -734,7 +743,8 @@ class PolytokenRuntime:
                         code="session_identity_mismatch",
                     )
                 version = await self._request_json(session, "GET", "/version")
-                if version.get("version") != self.expected_version:
+                daemon_version = str(version.get("version", ""))
+                if not daemon_version.startswith(f"{self._contract_series}."):
                     raise RuntimeIncompatible(
                         "The running daemon version is unsupported.",
                         code="daemon_version",

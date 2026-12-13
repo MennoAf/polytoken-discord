@@ -9,7 +9,9 @@ token_env = "DISCORD_BOT_TOKEN"
 [runtime]
 # Use an absolute path. This example uses the dedicated Linux account polybot.
 binary = "/home/polybot/.local/bin/polytoken"
-expected_version = "0.9.11"
+# Patch releases within a supported series are accepted automatically; a new
+# minor series needs scripts/check-contracts.sh validation first.
+expected_version = "0.10.3"
 max_sessions = 3
 cli_timeout_seconds = 180
 

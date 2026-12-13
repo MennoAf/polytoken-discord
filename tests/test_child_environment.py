@@ -11,7 +11,7 @@ token_env = "POLYTOKEN_TEST_TOKEN"
 
 [runtime]
 binary = "{binary}"
-expected_version = "0.9.11"
+expected_version = "0.10.3"
 max_sessions = 3
 cli_timeout_seconds = 180
 
@@ -25,7 +25,7 @@ path = "{project}"
 
 def write_config(tmp_path, extra_runtime=""):
     project = tmp_path / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)
     path = tmp_path / "config.toml"
     path.write_text(
         BASE_CONFIG.format(

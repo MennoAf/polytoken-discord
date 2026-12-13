@@ -35,7 +35,7 @@ def test_init_creates_private_configuration_without_embedding_token(
     assert stat.S_IMODE(config.parent.stat().st_mode) == 0o700
     text = config.read_text(encoding="utf-8")
     parsed = tomllib.loads(text)
-    assert parsed["runtime"]["expected_version"] == "0.9.11"
+    assert parsed["runtime"]["expected_version"] == "0.10.3"
     assert parsed["discord"]["token_env"] == "DISCORD_BOT_TOKEN"
     assert marker not in text
     captured = capsys.readouterr()

@@ -12,11 +12,12 @@ committed assistant text blocks from public history. Output appears when
 Polytoken commits a block; it is not a token-by-token display. Pending questions
 and permissions appear as durable Discord controls.
 
-The initial runtime target is **Polytoken 0.9.11** with **Python 3.12** for the
-locked deployment. The package accepts Python 3.12 or newer, but a newer Python
-version needs a regenerated and tested dependency lock. Use the configured
-Polytoken version until a new release has passed the bridge's compatibility
-checks. Linux ARM64 binaries are available for the Raspberry Pi.
+The runtime target is the **Polytoken 0.10 contract series** (pinned at
+**0.10.3**) with **Python 3.12** for the locked deployment. The package accepts
+Python 3.12 or newer, but a newer Python version needs a regenerated and tested
+dependency lock. Patch releases inside a supported series are accepted
+automatically; a new minor series must pass `scripts/check-contracts.sh` before
+it is supported. Linux ARM64 binaries are available for the Raspberry Pi.
 
 ## Setup
 
@@ -221,7 +222,7 @@ for the deployment procedure.
 ## Validation status
 
 Automated validation includes bridge tests, filesystem discovery and channel
-workflow checks, and native Polytoken 0.9.11 interaction/lifecycle exercises
+workflow checks, and native Polytoken 0.10.3 interaction/lifecycle exercises
 using a local model stub. The
 Python 3.12 runtime lock also resolves hash-checked ARM64 wheels. Real Discord
 sends, your provider login, ARM64 execution, and a full Pi reboot remain live
@@ -242,7 +243,9 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 .venv/bin/python -m pytest
 ```
 
-The pinned binary's exported contracts are retained under `contracts/0.9.11`.
+Exported contracts are bundled under `contracts/0.10.3` (with the historical
+`0.9.11` set retained); `scripts/check-contracts.sh <binary>` re-validates a
+candidate binary against them before any series bump.
 Discord output uses an outbox with retries. A lost send acknowledgement can
 produce a duplicate Discord message; the bridge does not claim exactly-once
 delivery across Discord and the local database.

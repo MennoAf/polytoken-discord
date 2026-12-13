@@ -25,6 +25,15 @@ DEFAULT_ENVIRONMENT_PASSTHROUGH = (
 
 ENVIRONMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# Contract series this adapter holds validated native contracts for. Patch
+# releases inside a listed series are accepted automatically (a 0.10.4 binary
+# works with a 0.10.x pin; 0.10.0 through 0.10.3 proved purely additive). A
+# new minor series must be validated first: run scripts/check-contracts.sh
+# against its binary, export the contracts under contracts/<version>/, then
+# add its series here.
+SUPPORTED_CONTRACT_SERIES = ("0.9", "0.10")
+DEFAULT_EXPECTED_VERSION = "0.10.3"
+
 
 class ConfigurationError(ValueError):
     """A configuration problem that the operator can correct."""
@@ -112,6 +121,16 @@ def _positive_int(value: object, field: str, maximum: int | None = None) -> int:
     return value
 
 
+def contract_series(version: str) -> str:
+    """Return the major.minor contract series of a version string."""
+    parts = version.split(".")
+    if len(parts) < 2 or not all(part.isdigit() for part in parts[:2]):
+        raise ConfigurationError(
+            f"expected_version must look like X.Y.Z: {version!r}"
+        )
+    return f"{parts[0]}.{parts[1]}"
+
+
 def _environment_name(value: object, field: str) -> str:
     if not isinstance(value, str) or not ENVIRONMENT_NAME_RE.fullmatch(value):
         raise ConfigurationError(f"{field} entries must be environment variable names.")
@@ -186,10 +205,24 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
             raise ConfigurationError(
                 f"{token_env} must not be passed to spawned Polytoken processes."
             )
-        version = runtime.get("expected_version", "0.9.11")
-        if version != "0.9.11":
+        version = runtime.get("expected_version", DEFAULT_EXPECTED_VERSION)
+        if not isinstance(version, str):
             raise ConfigurationError(
-                "This release's adapter supports Polytoken 0.9.11. Run the compatibility suite before changing that contract."
+                "runtime.expected_version must be a version string."
+            )
+        try:
+            series = contract_series(version)
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"runtime.expected_version is invalid: {exc}"
+            ) from exc
+        if series not in SUPPORTED_CONTRACT_SERIES:
+            raise ConfigurationError(
+                f"This adapter holds validated native contracts for series "
+                f"{', '.join(SUPPORTED_CONTRACT_SERIES)} only. To support series "
+                f"{series}: run scripts/check-contracts.sh against that binary, "
+                "export the contracts under contracts/<version>/, and add the "
+                "series to SUPPORTED_CONTRACT_SERIES."
             )
         projects: dict[str, Project] = {}
         for name, section in data.get("projects", {}).items():

@@ -103,7 +103,7 @@ async def interaction_engine(native_daemon: NativeHarness):
         owner_ids=frozenset({30}),
         token_env="UNUSED_TEST_TOKEN",
         binary=Path(native.runtime.binary),
-        expected_version="0.9.11",
+        expected_version=native.runtime.expected_version,
         max_sessions=1,
         cli_timeout_seconds=30,
         database=native.root / "interactions.sqlite3",
