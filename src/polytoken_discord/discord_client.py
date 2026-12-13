@@ -567,11 +567,29 @@ class BridgeClient(discord.Client):
             if not binding:
                 return
             text = message.content or ""
+            expected_session = binding["session_id"]
+            expected_revision = binding["revision"]
+            saved: list[Path] = []
             if message.attachments:
-                text += await self._save_attachments(message, binding["session_id"])
-            accepted = await self.engine.accept(
-                message.id, message.channel.id, message.author.id, text
-            )
+                text, saved = await self._save_attachments(message, expected_session)
+            accepted = False
+            try:
+                accepted = await self.engine.accept(
+                    message.id,
+                    message.channel.id,
+                    message.author.id,
+                    text,
+                    expected_session_id=expected_session,
+                    expected_revision=expected_revision,
+                )
+            finally:
+                if not accepted:
+                    # The binding check rejected or deduplicated this message;
+                    # do not leave orphan files for a conversation that never
+                    # received the reference.
+                    for path in saved:
+                        with contextlib.suppress(OSError):
+                            await asyncio.to_thread(path.unlink, missing_ok=True)
             if accepted:
                 with contextlib.suppress(discord.HTTPException):
                     await message.add_reaction("📥")
@@ -588,13 +606,16 @@ class BridgeClient(discord.Client):
                 mention_author=False,
             )
 
-    async def _save_attachments(self, message: discord.Message, session_id: str) -> str:
+    async def _save_attachments(
+        self, message: discord.Message, session_id: str
+    ) -> tuple[str, list[Path]]:
         total = sum(attachment.size for attachment in message.attachments)
         if total > self.settings.attachment_limit_bytes:
             raise ValueError("Attachments exceed the configured total upload limit.")
         directory = self.settings.attachment_directory / session_id
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         references = []
+        saved_paths: list[Path] = []
         for attachment in message.attachments:
             safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(attachment.filename).name)[
                 :120
@@ -610,7 +631,8 @@ class BridgeClient(discord.Client):
             await asyncio.to_thread(destination.write_bytes, data)
             destination.chmod(0o600)
             references.append(f"@{destination}")
-        return "\n\nAttached local files:\n" + "\n".join(references)
+            saved_paths.append(destination)
+        return "\n\nAttached local files:\n" + "\n".join(references), saved_paths
 
     async def _project_choices(
         self, interaction: discord.Interaction, current: str
@@ -657,6 +679,36 @@ class BridgeClient(discord.Client):
     async def _resolve_bound_project(self, name: str, path: str):
         return await self.discovery.resolve(name, bound_path=path)
 
+    async def _managed_channel_drift(
+        self, channel: discord.TextChannel, guild: discord.Guild
+    ) -> str:
+        """Describe why a remembered channel stopped being owner-private."""
+        problems: list[str] = []
+        overwrites = channel.overwrites
+        everyone = overwrites.get(guild.default_role)
+        if everyone is None or everyone.view_channel is not False:
+            problems.append("@everyone is not denied view access")
+        bot = overwrites.get(guild.me)
+        if (
+            bot is None
+            or bot.view_channel is not True
+            or bot.send_messages is not True
+            or bot.read_message_history is not True
+        ):
+            problems.append("the bot's access overwrites are missing")
+        for owner_id in self.settings.owner_ids:
+            try:
+                member = (
+                    guild.get_member(owner_id) or await guild.fetch_member(owner_id)
+                )
+            except discord.NotFound:
+                problems.append(f"owner {owner_id} is not in the guild")
+                continue
+            owner_overwrite = overwrites.get(member)
+            if owner_overwrite is None or owner_overwrite.view_channel is not True:
+                problems.append(f"owner {owner_id} lacks view access")
+        return "; ".join(problems)
+
     async def provision_project_channel(
         self,
         interaction: discord.Interaction,
@@ -701,6 +753,15 @@ class BridgeClient(discord.Client):
                     ):
                         raise ValueError(
                             "The remembered project channel is not a text channel in this guild."
+                        )
+                    drift = await self._managed_channel_drift(
+                        channel, interaction.guild
+                    )
+                    if drift:
+                        raise ValueError(
+                            "The remembered project channel is no longer private to the owners: "
+                            f"{drift}. Recreate it with /project create, or restore "
+                            "the channel overwrites before reuse."
                         )
                     await self.engine.pin(interaction.guild_id, channel.id, selected)
                     return channel
@@ -952,7 +1013,9 @@ class BridgeClient(discord.Client):
                     "Create a conversation thread from a pinned project text channel."
                 )
             await interaction.response.defer(ephemeral=True)
-            selected = await self._project(binding["project_key"])
+            selected = await self._resolve_bound_project(
+                binding["project_key"], binding["project_path"]
+            )
             created = await interaction.channel.create_thread(
                 name=title[:100],
                 type=discord.ChannelType.public_thread,
@@ -995,12 +1058,20 @@ class BridgeClient(discord.Client):
             name="ask", description="Submit a prompt to this pinned project"
         )
         async def ask(interaction: discord.Interaction, prompt: str) -> None:
-            await self.engine.accept(
+            # Accept waits on the session lock and can pass through launch and
+            # submit; acknowledge within Discord's interaction deadline first.
+            await interaction.response.defer(ephemeral=True)
+            accepted = await self.engine.accept(
                 interaction.id, interaction.channel_id, interaction.user.id, prompt
             )
-            await interaction.response.send_message(
-                "Queued in this project's conversation.", ephemeral=True
-            )
+            if accepted:
+                await interaction.followup.send(
+                    "Queued in this project's conversation.", ephemeral=True
+                )
+            else:
+                await interaction.followup.send(
+                    "That message was already queued.", ephemeral=True
+                )
 
         @self.tree.command(
             name="answer", description="Answer a specific pending agent question"

@@ -152,7 +152,14 @@ class Engine:
         await self.runtime.close()
 
     async def accept(
-        self, message_id: int, channel_id: int, author_id: int, text: str
+        self,
+        message_id: int,
+        channel_id: int,
+        author_id: int,
+        text: str,
+        *,
+        expected_session_id: str | None = None,
+        expected_revision: int | None = None,
     ) -> bool:
         if await self.store.get_inbox(message_id):
             return False
@@ -172,6 +179,19 @@ class Engine:
             if not current or current["revision"] != binding["revision"]:
                 raise ValueError(
                     "The channel binding changed while accepting your message. Check /status and send it again."
+                )
+            if (
+                expected_session_id is not None
+                and current["session_id"] != expected_session_id
+            ) or (
+                expected_revision is not None
+                and current["revision"] != expected_revision
+            ):
+                # The caller observed an earlier binding (for example before a
+                # slow attachment download). Trust that observation, not two
+                # fresh reads that can both land after a rotation or rebind.
+                raise ValueError(
+                    "The channel's conversation changed while your message was prepared. Check /status and send it again."
                 )
             queued = await self.store.list_inbox(
                 binding["session_id"], states=["queued"]

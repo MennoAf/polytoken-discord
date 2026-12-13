@@ -35,9 +35,13 @@ class DiscoverySnapshot:
     async def _refresh(self):
         return self.items
 
-    async def _resolve(self, project_id):
+    async def _resolve(self, project_id, *, bound_path=None):
         for project in self.items:
             if project.name == project_id:
+                if bound_path is not None and str(project.path) != bound_path:
+                    raise ValueError(
+                        "The bound project path no longer matches the resolved folder."
+                    )
                 return project
         raise ValueError("This project folder is no longer available.")
 
@@ -48,6 +52,27 @@ def text_channel(guild, channel_id, name="project-channel"):
     channel.guild = guild
     channel.name = name
     channel.mention = f"<#{channel_id}>"
+    # Model the overwrites a provisioned project channel actually installs,
+    # so reuse-time drift checks behave like the real gateway. Some tests
+    # pass bare guild namespaces where the gate fails before drift checks.
+    everyone = getattr(guild, "default_role", None)
+    bot = getattr(guild, "me", None)
+    owner = guild.get_member(OWNER_ID) if hasattr(guild, "get_member") else None
+    if everyone is not None and bot is not None and owner is not None:
+        channel.overwrites = {
+            everyone: discord.PermissionOverwrite(view_channel=False),
+            bot: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+            ),
+            owner: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+            ),
+        }
+    else:
+        channel.overwrites = {}
     return channel
 
 
