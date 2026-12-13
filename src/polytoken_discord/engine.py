@@ -1147,6 +1147,81 @@ class Engine:
         note = "" if applied in (True, None) else " (queued; applies when the turn ends)"
         return f"Session title set to {result.get('title', title)!r}{note}."
 
+    PERMISSION_MODES = ("standard", "bypass", "bypass_plus", "autonomous")
+
+    async def permission_posture(self, channel_id: int) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            monitor = await self.runtime.permission_monitor(connection)
+            autodrain = await self.runtime.notification_autodrain(connection)
+            goal = await self.runtime.goal_status(connection)
+            handoff = await self.runtime.adventurous_handoff(connection)
+        monitor_state = monitor.get("monitor") or {}
+        goal_state = goal.get("current_goal") or {}
+        lines = [
+            f"Permission mode: {monitor_state.get('type', 'unknown')}",
+            f"Notification autodrain: {'on' if autodrain.get('enabled') else 'off'}",
+        ]
+        if goal_state:
+            lines.append(
+                f"Goal ({goal_state.get('lifecycle', '?')}): {str(goal_state.get('summary', ''))[:200]}"
+            )
+        else:
+            lines.append("Goal: none")
+        lines.append(
+            f"Adventurous handoff: {'active' if handoff.get('enabled') else 'inactive'}"
+        )
+        lines.append(
+            "Change the mode with /permissions mode:<choice> — increases ask for confirmation."
+        )
+        return "\n".join(lines)[:1900]
+
+    async def set_permission_mode(self, channel_id: int, mode: str) -> str:
+        if mode not in self.PERMISSION_MODES:
+            raise ValueError(
+                f"Mode must be one of: {', '.join(self.PERMISSION_MODES)}."
+            )
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            result = await self.runtime.set_permission_monitor(connection, mode=mode)
+        monitor = result.get("monitor") or {}
+        return f"Permission mode: {monitor.get('type', mode)}."
+
+    async def set_autodrain(self, channel_id: int, enabled: bool) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            result = await self.runtime.set_notification_autodrain(
+                connection, enabled=enabled
+            )
+        return f"Notification autodrain: {'on' if result.get('enabled') else 'off'}."
+
+    async def goal(
+        self, channel_id: int, action: str, summary: str | None = None
+    ) -> str:
+        if action not in {"status", "set", "pause", "resume", "clear"}:
+            raise ValueError("Action must be status, set, pause, resume, or clear.")
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            if action == "status":
+                result = await self.runtime.goal_status(connection)
+            elif action == "set":
+                trimmed = (summary or "").strip()
+                if not trimmed:
+                    raise ValueError("Setting a goal requires a summary.")
+                result = await self.runtime.set_goal(
+                    connection, summary=trimmed[:500]
+                )
+            else:
+                result = await self.runtime.goal_transition(connection, action)
+        goal_state = result.get("current_goal") or {}
+        if not goal_state:
+            return "No goal is set for this session."
+        return f"Goal ({goal_state.get('lifecycle', '?')}): {str(goal_state.get('summary', ''))[:300]}"
+
     async def _bound_session(self, channel_id: int) -> dict:
         binding = await self.store.get_binding(channel_id, active_only=False)
         if not binding:

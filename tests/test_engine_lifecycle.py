@@ -62,6 +62,9 @@ class FakeRuntime:
         self.compact_error = None
         self.calls = []
         self.jobs_fixture = []
+        self.monitor_state = {"type": "standard"}
+        self.autodrain_enabled = False
+        self.goal_state = None
 
     async def start(self, project):
         self.start_calls += 1
@@ -149,6 +152,45 @@ class FakeRuntime:
             "resulting_cursor": None,
             "target_revision": None,
         }
+
+    async def permission_monitor(self, session):
+        return {
+            "monitor": dict(self.monitor_state),
+            "config_default": {},
+            "configured_autonomous": {},
+        }
+
+    async def set_permission_monitor(self, session, *, mode):
+        self.calls.append(("perm-mode", mode))
+        self.monitor_state = {"type": mode}
+        return {"monitor": dict(self.monitor_state)}
+
+    async def notification_autodrain(self, session):
+        return {"enabled": self.autodrain_enabled, "config_default": self.autodrain_enabled}
+
+    async def set_notification_autodrain(self, session, *, enabled):
+        self.calls.append(("autodrain", enabled))
+        self.autodrain_enabled = enabled
+        return {"enabled": enabled, "config_default": enabled}
+
+    async def goal_status(self, session):
+        return {"current_goal": dict(self.goal_state) if self.goal_state else None}
+
+    async def set_goal(self, session, *, summary):
+        self.calls.append(("goal-set", summary))
+        self.goal_state = {"id": "goal-1", "lifecycle": "active", "summary": summary}
+        return {"current_goal": dict(self.goal_state)}
+
+    async def goal_transition(self, session, action):
+        self.calls.append(("goal", action))
+        if self.goal_state and action != "clear":
+            self.goal_state = dict(self.goal_state, lifecycle=action)
+            return {"current_goal": dict(self.goal_state)}
+        self.goal_state = None
+        return {"current_goal": None}
+
+    async def adventurous_handoff(self, session):
+        return {"enabled": False}
 
     async def snapshot(self, session):
         return self.state

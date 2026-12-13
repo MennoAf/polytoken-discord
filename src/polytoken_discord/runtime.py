@@ -1074,6 +1074,38 @@ class PolytokenRuntime:
     async def set_title(self, session: Session, title: str) -> dict:
         return await self._request_json(session, "POST", "/title", body={"title": title})
 
+    async def permission_monitor(self, session: Session) -> dict:
+        return await self._request_json(session, "GET", "/permission-monitor")
+
+    async def set_permission_monitor(self, session: Session, *, mode: str) -> dict:
+        return await self._request_json(
+            session, "POST", "/permission-monitor", body={"mode": mode}
+        )
+
+    async def notification_autodrain(self, session: Session) -> dict:
+        return await self._request_json(session, "GET", "/notification-autodrain")
+
+    async def set_notification_autodrain(
+        self, session: Session, *, enabled: bool
+    ) -> dict:
+        return await self._request_json(
+            session, "POST", "/notification-autodrain", body={"enabled": enabled}
+        )
+
+    async def goal_status(self, session: Session) -> dict:
+        return await self._request_json(session, "GET", "/goal")
+
+    async def set_goal(self, session: Session, *, summary: str) -> dict:
+        return await self._request_json(
+            session, "POST", "/goal", body={"summary": summary}
+        )
+
+    async def goal_transition(self, session: Session, action: str) -> dict:
+        return await self._request_json(session, "POST", f"/goal/{action}", body={})
+
+    async def adventurous_handoff(self, session: Session) -> dict:
+        return await self._request_json(session, "GET", "/adventurous-handoff")
+
     @staticmethod
     def _selection_change(raw: JsonObject) -> SelectionChange:
         values = (raw.get("resulting_cursor"), raw.get("target_revision"))

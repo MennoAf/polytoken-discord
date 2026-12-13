@@ -521,6 +521,49 @@ class BridgeClient(discord.Client):
             self._view_ids.add(question["id"])
         return view
 
+    async def _confirm_followup(
+        self,
+        interaction: discord.Interaction,
+        prompt: str,
+        button_label: str,
+        on_confirm,
+        after=None,
+    ) -> None:
+        """Ephemeral confirm button for autonomy-increasing commands.
+
+        on_confirm runs only after the tap; after(result_text) is an optional
+        post-success hook used for the channel-visible audit line.
+        """
+        view = discord.ui.View(timeout=120)
+
+        async def confirm(confirm_interaction: discord.Interaction) -> None:
+            if not self.settings.authorized(
+                getattr(confirm_interaction.guild, "id", None),
+                confirm_interaction.user.id,
+            ):
+                await confirm_interaction.response.send_message(
+                    "Not authorized.", ephemeral=True
+                )
+                return
+            try:
+                result = await on_confirm()
+            except USER_ERRORS as exc:
+                await confirm_interaction.response.send_message(
+                    str(exc)[:1900], ephemeral=True
+                )
+                return
+            await confirm_interaction.response.edit_message(
+                content=str(result)[:1900], view=None
+            )
+            view.stop()
+            if after is not None:
+                await after(str(result))
+
+        button = discord.ui.Button(label=button_label, style=discord.ButtonStyle.danger)
+        button.callback = confirm
+        view.add_item(button)
+        await interaction.followup.send(prompt, view=view, ephemeral=True)
+
     async def send_outbox(self, item: dict) -> int:
         await self.wait_until_ready()
         channel = self.get_channel(item["channel_id"]) or await self.fetch_channel(
@@ -1072,6 +1115,105 @@ class BridgeClient(discord.Client):
                 else "No undeliverable output for this channel.",
                 ephemeral=True,
             )
+
+        @self.tree.command(
+            name="permissions",
+            description="Show or change the session's permission posture",
+        )
+        @app_commands.choices(
+            mode=[
+                app_commands.Choice(name="standard", value="standard"),
+                app_commands.Choice(name="bypass", value="bypass"),
+                app_commands.Choice(name="bypass_plus", value="bypass_plus"),
+                app_commands.Choice(name="autonomous", value="autonomous"),
+            ]
+        )
+        async def permissions(
+            interaction: discord.Interaction, mode: str | None = None
+        ) -> None:
+            await interaction.response.defer(ephemeral=True)
+            if mode is None:
+                result = await self.engine.permission_posture(interaction.channel_id)
+                await interaction.followup.send(result[:1900], ephemeral=True)
+                return
+            if mode not in self.engine.PERMISSION_MODES:
+                raise ValueError(
+                    f"Mode must be one of: {', '.join(self.engine.PERMISSION_MODES)}."
+                )
+            channel = self.get_channel(interaction.channel_id)
+
+            async def apply() -> str:
+                return await self.engine.set_permission_mode(
+                    interaction.channel_id, mode
+                )
+
+            async def announce(result_text: str) -> None:
+                if isinstance(channel, discord.TextChannel):
+                    with contextlib.suppress(discord.HTTPException):
+                        await channel.send(
+                            f"⚙️ Permission mode set to **{mode}** by <@{interaction.user.id}>."
+                        )
+
+            await self._confirm_followup(
+                interaction,
+                f"Set permission mode to **{mode}**? In bypass/autonomous modes the daemon stops asking before running tools.",
+                f"Confirm {mode}",
+                apply,
+                after=announce,
+            )
+
+        @self.tree.command(
+            name="autodrain", description="Toggle daemon notification auto-drain"
+        )
+        @app_commands.choices(
+            state=[
+                app_commands.Choice(name="on", value="on"),
+                app_commands.Choice(name="off", value="off"),
+            ]
+        )
+        async def autodrain(interaction: discord.Interaction, state: str) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.set_autodrain(
+                interaction.channel_id, state == "on"
+            )
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
+            name="goal", description="Goal mode: status, set, pause, resume, clear"
+        )
+        @app_commands.choices(
+            action=[
+                app_commands.Choice(name="status", value="status"),
+                app_commands.Choice(name="set", value="set"),
+                app_commands.Choice(name="pause", value="pause"),
+                app_commands.Choice(name="resume", value="resume"),
+                app_commands.Choice(name="clear", value="clear"),
+            ]
+        )
+        async def goal(
+            interaction: discord.Interaction,
+            action: str,
+            summary: str | None = None,
+        ) -> None:
+            await interaction.response.defer(ephemeral=True)
+            if action == "set" and not (summary or "").strip():
+                raise ValueError("Setting a goal requires a summary.")
+            if action == "set":
+
+                async def apply() -> str:
+                    return await self.engine.goal(
+                        interaction.channel_id, "set", summary
+                    )
+
+                await self._confirm_followup(
+                    interaction,
+                    f"Set this goal and let goal mode drive the session? Summary: {(summary or '')[:200]}",
+                    "Confirm goal",
+                    apply,
+                )
+                return
+            result = await self.engine.goal(interaction.channel_id, action, summary)
+            await interaction.followup.send(result[:1900], ephemeral=True)
 
         @self.tree.command(
             name="clear", description="Clear this conversation's live context (binding and session stay)"
