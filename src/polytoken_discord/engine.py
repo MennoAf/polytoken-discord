@@ -115,6 +115,10 @@ class Engine:
         self._workers: dict[str, asyncio.Task] = {}
         self._tasks: list[asyncio.Task] = []
         self._last_used: dict[str, float] = {}
+        # Session IDs with a possibly-live daemon but no adopted connection.
+        # They occupy runtime.max_sessions slots until adopted or retired, so
+        # a failed launch cannot hide a running daemon from the cap.
+        self._reserved: dict[str, set[str]] = {}
         self._history: dict[str, list[dict]] = {}
         self._history_marks: dict[str, tuple] = {}
         self._catalogs: dict[str, Any] = {}
@@ -216,7 +220,15 @@ class Engine:
                         "The configured project path changed. Rebind the channel before continuing.",
                         code="project_path_changed",
                     )
-            if len(self.connections) >= self.settings.max_sessions:
+            # This session's own uncertain identity is what this call adopts;
+            # only reservations held by other sessions occupy slots here.
+            reserved_elsewhere = len(self._reserved) - (
+                1 if sid in self._reserved else 0
+            )
+            if (
+                len(self.connections) + reserved_elsewhere
+                >= self.settings.max_sessions
+            ):
                 raise BusySession(
                     "All runtime slots are occupied. Use /stop on an idle session or raise runtime.max_sessions. This project's work stays queued."
                 )
@@ -226,8 +238,8 @@ class Engine:
                 else:
                     connection = await self.runtime.start(row["project_path"])
             except PolytokenError as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {}
                 if not row.get("upstream_id"):
-                    detail = exc.detail if isinstance(exc.detail, dict) else {}
                     if detail.get("session_id"):
                         await self.store.set_runtime(sid, detail["session_id"], None)
                     elif isinstance(exc, RuntimeAmbiguous):
@@ -240,13 +252,28 @@ class Engine:
                                 "uncertain",
                                 {"launch_uncertain": True, "error": str(exc)},
                             )
+                uncertain_id = detail.get("session_id") or (
+                    row.get("upstream_id")
+                    if isinstance(exc, RuntimeAmbiguous)
+                    else None
+                )
+                if uncertain_id:
+                    # A daemon with this identity may exist without an adopted
+                    # connection. It occupies a slot until this session adopts
+                    # it or retires the conversation.
+                    self._reserved[sid] = {str(uncertain_id)}
                 raise
             if str(connection.project_dir.resolve()) != row["project_path"]:
+                # The launch succeeded but this session cannot adopt it. Stop
+                # the daemon instead of leaving it outside slot accounting.
+                with contextlib.suppress(PolytokenError, OSError, asyncio.TimeoutError):
+                    await self.runtime.stop(connection, only_if_unattached=True)
                 raise RuntimeRejected(
                     "Runtime session project path does not match the stored project."
                 )
             self.connections[sid] = connection
             self._last_used[sid] = time.monotonic()
+            self._reserved.pop(sid, None)
             await self.store.set_runtime(sid, connection.session_id, row.get("epoch"))
             return connection
 
@@ -744,7 +771,8 @@ class Engine:
         sid = row["id"]
         if (
             await self.store.list_inbox(
-                sid, states=["queued", "dispatching", "accepted", "uncertain"]
+                sid,
+                states=["queued", "dispatching", "accepted", "uncertain", "failed"],
             )
             or await self.store.questions(sid)
             or await self.store.pending_selection(sid)
@@ -764,6 +792,7 @@ class Engine:
             self._require_idle(snapshot)
             await self.runtime.stop(connection, only_if_unattached=True)
         self.connections.pop(sid, None)
+        self._reserved.pop(sid, None)
         self.snapshots.pop(sid, None)
         self._history.pop(sid, None)
         self._history_marks.pop(sid, None)
@@ -872,8 +901,15 @@ class Engine:
     async def resume(self, channel_id: int) -> str:
         row = await self._bound_session(channel_id)
         async with self.lock(row["id"]):
-            connection = await self._ensure_session(row)
-            await self._reconcile(row, connection, force_history=True)
+            # A rotation or rebind can win the lock first. Re-read and adopt
+            # only the conversation that is still current for this channel.
+            current = await self._bound_session(channel_id)
+            if current["id"] != row["id"]:
+                raise BusySession(
+                    "This channel already changed conversations. Check /status before resuming."
+                )
+            connection = await self._ensure_session(current)
+            await self._reconcile(current, connection, force_history=True)
             return f"Session available: {connection.session_id}"
 
     async def _bound_session(self, channel_id: int) -> dict:
@@ -888,7 +924,14 @@ class Engine:
         if not item or item["session_id"] != row["id"]:
             raise ValueError("That message does not belong to the current session.")
         async with self.lock(row["id"]):
+            current = await self._bound_session(channel_id)
+            if current["id"] != row["id"]:
+                raise BusySession(
+                    "This channel changed conversations while the command waited. Check /status and the new conversation's /queue."
+                )
             item = await self.store.get_inbox(message_id)
+            if not item or item["session_id"] != current["id"]:
+                raise ValueError("That message does not belong to the current session.")
             if item["state"] not in {"uncertain", "failed", "accepted", "queued"}:
                 raise ValueError("That message does not need recovery.")
             if action == "retry":
