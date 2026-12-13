@@ -73,6 +73,15 @@ class Session:
 
 
 @dataclass(frozen=True, slots=True)
+class CompactionStart:
+    """One accepted POST /compact; the daemon owns the async job from here."""
+
+    compaction_id: str
+    resulting_cursor: str | None
+    target_revision: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class OperationWindow:
     """Server-issued finite retention window for correlated mutations."""
 

@@ -1074,6 +1074,17 @@ class BridgeClient(discord.Client):
             )
 
         @self.tree.command(
+            name="compact",
+            description="Compact this conversation's context (daemon-side)",
+        )
+        async def compact(
+            interaction: discord.Interaction, guidance: str | None = None
+        ) -> None:
+            await interaction.response.defer(ephemeral=True)
+            result = await self.engine.compact(interaction.channel_id, guidance)
+            await interaction.followup.send(result[:1900], ephemeral=True)
+
+        @self.tree.command(
             name="ask", description="Submit a prompt to this pinned project"
         )
         async def ask(interaction: discord.Interaction, prompt: str) -> None:

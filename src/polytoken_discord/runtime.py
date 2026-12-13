@@ -21,6 +21,7 @@ from .config import (
     SUPPORTED_CONTRACT_SERIES,
     contract_series,
 )
+from .runtime_types import CompactionStart
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -972,6 +973,32 @@ class PolytokenRuntime:
         """Return registry model keys and native facets, without loading config."""
         raw = await self._request_json(session, "GET", "/daemon-state")
         return parse_selection_catalog(raw)
+
+    async def compact(
+        self, session: Session, *, guidance: str | None = None
+    ) -> CompactionStart:
+        """Queue one daemon-side compaction; never retries, like every mutation."""
+        raw = await self._request_json(
+            session,
+            "POST",
+            "/compact",
+            body={"guidance": guidance, "queue_if_busy": False},
+        )
+        values = (
+            raw.get("compaction_id"),
+            raw.get("resulting_cursor"),
+            raw.get("target_revision"),
+        )
+        if (
+            not isinstance(values[0], str)
+            or not values[0]
+            or any(value is not None and not isinstance(value, str) for value in values)
+        ):
+            raise RuntimeIncompatible(
+                "Invalid native compaction response.",
+                code="invalid_compaction_response",
+            )
+        return CompactionStart(*values)
 
     @staticmethod
     def _selection_change(raw: JsonObject) -> SelectionChange:

@@ -974,6 +974,26 @@ class Engine:
             await self._reconcile(current, connection, force_history=True)
             return f"Session available: {connection.session_id}"
 
+    async def compact(self, channel_id: int, guidance: str | None = None) -> str:
+        row = await self._bound_session(channel_id)
+        async with self.lock(row["id"]):
+            connection = await self._ensure_session(row)
+            snapshot = await self._reconcile(row, connection)
+            actions = snapshot.raw.get("actions") or {}
+            if (
+                snapshot.busy
+                or snapshot.pending_interrogatives
+                or not actions.get("can_compact")
+            ):
+                raise BusySession(
+                    "Polytoken cannot compact now. Finish the current turn or question first; the daemon only accepts compaction when it reports the session quiescent."
+                )
+            trimmed = guidance.strip()[:2000] if guidance and guidance.strip() else None
+            started = await self.runtime.compact(connection, guidance=trimmed)
+            return (
+                f"Compaction queued ({started.compaction_id[:12]}…). Context usage drops as the daemon finishes; this conversation continues unchanged."
+            )
+
     async def _bound_session(self, channel_id: int) -> dict:
         binding = await self.store.get_binding(channel_id, active_only=False)
         if not binding:

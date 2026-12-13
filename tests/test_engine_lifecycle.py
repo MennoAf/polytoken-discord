@@ -8,6 +8,7 @@ import pytest_asyncio  # noqa: F401  (keeps asyncio fixtures consistent)
 from polytoken_discord.config import Project, Settings
 from polytoken_discord.engine import Engine
 from polytoken_discord.runtime_types import (
+    CompactionStart,
     MutationResult,
     OperationWindow,
     RuntimeAmbiguous,
@@ -57,6 +58,8 @@ class FakeRuntime:
         self.resume_script = []
         self.submissions = []
         self.submit_error = None
+        self.compact_calls = []
+        self.compact_error = None
 
     async def start(self, project):
         self.start_calls += 1
@@ -81,6 +84,12 @@ class FakeRuntime:
             raise self.submit_error
         prompt_id = f"p-{len(self.submissions)}"
         return MutationResult("accepted", prompt_id, {}, {"prompt_id": prompt_id})
+
+    async def compact(self, session, *, guidance=None, queue_if_busy=False):
+        self.compact_calls.append(guidance)
+        if self.compact_error is not None:
+            raise self.compact_error
+        return CompactionStart("compaction-1", "cursor-a", "cursor-a")
 
     async def snapshot(self, session):
         return self.state
