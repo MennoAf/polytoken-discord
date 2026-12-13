@@ -586,7 +586,43 @@ class Engine:
     async def cached_selection_choices(self, channel_id: int, kind: str) -> list:
         binding = await self.store.get_binding(channel_id, active_only=False)
         catalog = self._catalogs.get(binding["session_id"]) if binding else None
+        if catalog is None and binding is not None:
+            # Cold cache: autocomplete runs before any picker was opened.
+            # Fetch once so typing gets real suggestions; never let a slow
+            # or failing daemon break the autocomplete deadline.
+            try:
+                await self.selection_info(channel_id)
+                catalog = self._catalogs.get(binding["session_id"])
+            except Exception:
+                # Suggestions are advisory; autocomplete must never fail the
+                # interaction because the daemon is slow or broken.
+                log.warning(
+                    "Selection autocomplete could not fetch a catalog for %s",
+                    binding["session_id"],
+                )
+                return []
+        if catalog is None:
+            return []
         return list(getattr(catalog, "models" if kind == "model" else "facets", ()))
+
+    @staticmethod
+    def _match_selection(options: Any, kind: str, name: str) -> str:
+        """Resolve a typed selection name to its canonical catalog name.
+
+        Matching is case-insensitive against catalog entries. A miss raises
+        with the available names so free-typed input teaches the operator the
+        canonical vocabulary instead of failing opaque.
+        """
+        wanted = name.strip().lower()
+        for option in options:
+            if option.name.lower() == wanted:
+                return option.name
+        preview = ", ".join(option.name for option in options[:8])
+        more = " …" if len(options) > 8 else ""
+        raise ValueError(
+            f"Unknown {kind} {name!r}. Available {kind}s: {preview}{more}. "
+            f"Run /{kind} with no arguments for the full picker."
+        )
 
     async def change_selection(
         self,
@@ -640,10 +676,12 @@ class Engine:
                     "The session restarted while checking the selection. Open the command again."
                 )
             options = catalog.models if kind == "model" else catalog.facets
-            if not any(option.name == name for option in options):
-                raise ValueError(
-                    f"Unknown {kind} {name!r}; choose a name from /{kind}."
-                )
+            name = self._match_selection(options, kind, name)
+            effort = (
+                effort.strip().lower()
+                if isinstance(effort, str) and effort.strip()
+                else effort
+            )
             current = self._selection_data(snapshot)
             if current[kind] == name and (
                 kind != "model" or effort is None or current["effort"] == effort
