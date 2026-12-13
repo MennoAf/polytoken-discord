@@ -11,3 +11,4 @@ config.toml
 *.db-wal
 *.sqlite*
 *.log
+docs/pi-setup.md

@@ -21,11 +21,10 @@ it is supported. Linux ARM64 binaries are available for the Raspberry Pi.
 
 ## Setup
 
-Follow [the Pi setup guide](docs/pi-setup.md) from Raspberry Pi OS Lite, OpenSSH,
-and Tailscale through the dedicated `polybot` account, provider configuration,
-Discord application, virtual environment, and systemd user service. Skip its
-initial OS section if the Pi already has working 64-bit Raspberry Pi OS and
-remote access.
+Follow [the install guide](docs/install.md): create the Discord application,
+invite the bot with the right permissions, install the bridge, configure it,
+run `doctor`, and keep it running as a service on macOS (launchd) or Linux
+(systemd).
 
 ### macOS (fork addition)
 
@@ -234,8 +233,9 @@ for connected sessions the bridge adopted, including ones resumed from a local
 terminal.
 
 See [architecture and recovery](docs/architecture.md) for the boundaries between
-Discord, the bridge, and Polytoken, and [updates and backups](docs/pi-setup.md#updates-and-backups)
-for the deployment procedure.
+Discord, the bridge, and Polytoken, and the
+[series policy](docs/install.md#8-updating) for accepting new Polytoken
+releases.
 
 ## Validation status
 

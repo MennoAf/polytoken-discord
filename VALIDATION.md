@@ -216,5 +216,5 @@ POLYTOKEN_TEST_BINARY=/absolute/path/to/polytoken-0.9.11 \
 
 Without `POLYTOKEN_TEST_BINARY`, native cases are skipped. The scripted provider
 runs on loopback and uses no external provider credentials. See
-[the Pi setup guide](docs/pi-setup.md) for deployment and
+[the install guide](docs/install.md) for deployment and
 [the architecture guide](docs/architecture.md) for failure handling.

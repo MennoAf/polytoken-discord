@@ -3,7 +3,7 @@
 #
 # The agent is generated from packaging/local.polytoken-discord.plist.template
 # with absolute paths and the variables from ~/.config/polytoken-discord/environment
-# (KEY=VALUE lines, the same convention as docs/pi-setup.md). Secrets stay in
+# (KEY=VALUE lines, the same convention as docs/install.md). Secrets stay in
 # that one file; the generated plist inherits them at load time.
 #
 # Usage:

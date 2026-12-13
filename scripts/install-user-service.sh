@@ -7,7 +7,7 @@ Usage: scripts/install-user-service.sh
 
 Install the systemd user unit for the current account, then print the commands
 to enable it. Create the virtual environment, configuration, and environment
-file described in docs/pi-setup.md before running this installer.
+file described in docs/install.md before running this installer.
 EOF
 }
 
@@ -62,7 +62,7 @@ fi
 if ! systemctl --user show-environment >/dev/null 2>&1; then
     printf '%s\n' \
         'The systemd user manager is unavailable.' \
-        'As the administrator, enable lingering for this account; see docs/pi-setup.md.' >&2
+        'As the administrator, enable lingering for this account; see docs/install.md.' >&2
     exit 1
 fi
 
