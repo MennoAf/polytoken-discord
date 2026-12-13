@@ -268,6 +268,10 @@ Discord output uses an outbox with retries. A lost send acknowledgement can
 produce a duplicate Discord message; the bridge does not claim exactly-once
 delivery across Discord and the local database.
 
+## Credits
+
+This bridge's design is inspired by [claude-discord-bridge](https://github.com/claude-discord-bridge/claude-discord-bridge) and its predecessor [cc-discord](https://github.com/haileyok/cc-discord) by Hailey Elizabeth (both MIT-licensed). The implementation here is original: it talks to Polytoken's authenticated daemon API directly rather than driving terminal sessions, and shares no source code with those projects.
+
 ## Upstream references
 
 - [Polytoken installation and version pinning](https://docs.polytoken.dev/installation/)
