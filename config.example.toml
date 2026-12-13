@@ -13,6 +13,14 @@ expected_version = "0.9.11"
 max_sessions = 3
 cli_timeout_seconds = 180
 
+# Spawned Polytoken processes receive a curated environment, not this service's
+# full environment; the Discord token variable is always withheld. Default
+# passthrough: PATH, HOME, USER, LOGNAME, TMPDIR, LANG, LC_ALL, TERM. Add
+# integration variables (for example Weft MCP identity) explicitly here.
+# [runtime.environment]
+# passthrough = ["WEFT_MCP_URL", "WEFT_MCP_TOKEN"]
+# set = { TMPDIR = "/tmp" }
+
 [storage]
 path = "~/.local/state/polytoken-discord/state.db"
 

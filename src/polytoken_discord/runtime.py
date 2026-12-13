@@ -533,6 +533,9 @@ class PolytokenRuntime:
         self.max_event_bytes = max_event_bytes
         self.max_response_bytes = max_response_bytes
         self.max_history_bytes = max_history_bytes
+        # None inherits this process's full environment, including any Discord
+        # token variable. Production callers must pass a curated mapping
+        # (Settings.child_environment); test stubs may rely on inheritance.
         self._environment = dict(environment) if environment is not None else None
         self._http: aiohttp.ClientSession | None = None
         self._version_checked = False

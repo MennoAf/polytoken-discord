@@ -10,6 +10,21 @@ from pathlib import Path
 
 DEFAULT_CONFIG = Path("~/.config/polytoken-discord/config.toml")
 
+# Variable names copied from the service environment into spawned Polytoken
+# processes when [runtime.environment] does not override passthrough.
+DEFAULT_ENVIRONMENT_PASSTHROUGH = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+)
+
+ENVIRONMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
 
 class ConfigurationError(ValueError):
     """A configuration problem that the operator can correct."""
@@ -52,6 +67,8 @@ class Settings:
     discovery_refresh_seconds: float = 30
     discovery_max_projects: int = 200
     discovery_max_entries: int = 5000
+    environment_passthrough: tuple[str, ...] = DEFAULT_ENVIRONMENT_PASSTHROUGH
+    environment_set: dict[str, str] = field(default_factory=dict)
 
     @property
     def attachment_directory(self) -> Path:
@@ -69,12 +86,35 @@ class Settings:
     def authorized(self, guild_id: int | None, user_id: int) -> bool:
         return guild_id == self.guild_id and user_id in self.owner_ids
 
+    def child_environment(self) -> dict[str, str]:
+        """Curated environment for spawned Polytoken processes.
+
+        Default-deny: only allowlisted variable names pass through from this
+        process's environment, plus explicit runtime.environment.set values.
+        The Discord token variable is rejected at load time, so it is never
+        present here. Callers that spawn Polytoken must use this instead of
+        inheriting the service environment.
+        """
+        child: dict[str, str] = {}
+        for name in self.environment_passthrough:
+            value = os.environ.get(name)
+            if value is not None:
+                child[name] = value
+        child.update(self.environment_set)
+        return child
+
 
 def _positive_int(value: object, field: str, maximum: int | None = None) -> int:
     if type(value) is not int or value <= 0:
         raise ConfigurationError(f"{field} must be a positive integer.")
     if maximum is not None and value > maximum:
         raise ConfigurationError(f"{field} must be at most {maximum}.")
+    return value
+
+
+def _environment_name(value: object, field: str) -> str:
+    if not isinstance(value, str) or not ENVIRONMENT_NAME_RE.fullmatch(value):
+        raise ConfigurationError(f"{field} entries must be environment variable names.")
     return value
 
 
@@ -112,6 +152,39 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
         ):
             raise ConfigurationError(
                 "discord.token_env must be an environment variable name."
+            )
+        environment = runtime.get("environment", {})
+        if not isinstance(environment, dict):
+            raise ConfigurationError("runtime.environment must be a TOML table.")
+        if "passthrough" in environment:
+            raw_passthrough = environment["passthrough"]
+            if not isinstance(raw_passthrough, list) or len(raw_passthrough) > 64:
+                raise ConfigurationError(
+                    "runtime.environment.passthrough must be a list of at most 64 variable names."
+                )
+            passthrough = tuple(
+                _environment_name(item, "runtime.environment.passthrough")
+                for item in raw_passthrough
+            )
+        else:
+            passthrough = DEFAULT_ENVIRONMENT_PASSTHROUGH
+        environment_set: dict[str, str] = {}
+        if "set" in environment:
+            raw_set = environment["set"]
+            if not isinstance(raw_set, dict) or len(raw_set) > 64:
+                raise ConfigurationError(
+                    "runtime.environment.set must be a table of at most 64 string values."
+                )
+            for name, value in raw_set.items():
+                _environment_name(name, "runtime.environment.set")
+                if not isinstance(value, str) or len(value) > 8192:
+                    raise ConfigurationError(
+                        f"runtime.environment.set.{name} must be a string of at most 8192 characters."
+                    )
+                environment_set[name] = value
+        if token_env in passthrough or token_env in environment_set:
+            raise ConfigurationError(
+                f"{token_env} must not be passed to spawned Polytoken processes."
             )
         version = runtime.get("expected_version", "0.9.11")
         if version != "0.9.11":
@@ -218,6 +291,8 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
                 "discord.max_queue_per_session",
                 1000,
             ),
+            environment_passthrough=passthrough,
+            environment_set=environment_set,
         )
     except ConfigurationError:
         raise

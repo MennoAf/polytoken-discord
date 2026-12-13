@@ -67,6 +67,7 @@ async def doctor(config_path: Path) -> None:
         binary=str(settings.binary),
         expected_version=settings.expected_version,
         cli_timeout=settings.cli_timeout_seconds,
+        environment=settings.child_environment(),
     )
     try:
         version = await runtime.check_version()
@@ -103,6 +104,7 @@ async def serve(config_path: Path) -> None:
         binary=str(settings.binary),
         expected_version=settings.expected_version,
         cli_timeout=settings.cli_timeout_seconds,
+        environment=settings.child_environment(),
     )
     await runtime.check_version()
     with instance_lock(settings.database):
