@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     channel_id INTEGER NOT NULL,
     content TEXT NOT NULL,
     metadata TEXT NOT NULL DEFAULT '{}',
-    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered')),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'dead')),
     discord_message_id INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt REAL NOT NULL DEFAULT 0,
@@ -702,6 +702,45 @@ class Store:
                 "WHERE id = ? AND state = 'pending'",
                 (time.time() + delay, str(error), outbox_id),
             )
+
+    async def dead_outbox(self, outbox_id: int, error: str) -> None:
+        """Park a permanently undeliverable item instead of retrying forever."""
+        async with self._transaction():
+            await self._connection.execute(
+                "UPDATE outbox SET state = 'dead', attempts = attempts + 1, "
+                "next_attempt = 0, last_error = ? WHERE id = ? AND state = 'pending'",
+                (str(error), outbox_id),
+            )
+
+    async def dead_outbox_rows(self, channel_id: int, limit: int = 50) -> list[dict]:
+        async with self._lock:
+            return await self._all(
+                "SELECT id, key, channel_id, last_error, attempts FROM outbox "
+                "WHERE channel_id = ? AND state = 'dead' ORDER BY id LIMIT ?",
+                (channel_id, limit),
+            )
+
+    async def outbox_rows(self, channel_id: int, limit: int = 100) -> list[dict]:
+        """Every outbox row for a channel, including delivered and dead items.
+
+        pending_outbox intentionally returns one due item per channel; callers
+        that need the full delivery ledger use this instead.
+        """
+        async with self._lock:
+            return await self._all(
+                "SELECT * FROM outbox WHERE channel_id = ? ORDER BY id LIMIT ?",
+                (channel_id, limit),
+            )
+
+    async def redrive_dead_outbox(self, channel_id: int) -> int:
+        """Requeue dead-lettered output for a channel after operator action."""
+        async with self._transaction():
+            cursor = await self._connection.execute(
+                "UPDATE outbox SET state = 'pending', next_attempt = 0, last_error = NULL "
+                "WHERE channel_id = ? AND state = 'dead'",
+                (channel_id,),
+            )
+            return cursor.rowcount
 
     async def persist_event(
         self, session_id: str, epoch: str, cursor: str, raw: Any

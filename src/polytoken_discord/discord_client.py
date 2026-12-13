@@ -1046,12 +1046,31 @@ class BridgeClient(discord.Client):
                 row["id"],
                 states=["queued", "dispatching", "accepted", "uncertain", "failed"],
             )
-            text = "\n".join(
+            lines = [
                 f"{item['message_id']} — {item['state']} — {item['content'][:90]}"
                 for item in items[-15:]
-            )
+            ]
+            dead = await self.store.dead_outbox_rows(interaction.channel_id)
+            for outbox_row in dead[-10:]:
+                lines.append(
+                    f"outbox {outbox_row['id']} — undeliverable — {outbox_row['last_error']}"
+                )
+            text = "\n".join(lines)
             await interaction.response.send_message(
                 text[:1900] or "No queued or unresolved messages.", ephemeral=True
+            )
+
+        @self.tree.command(
+            name="redrive",
+            description="Requeue undeliverable Discord output for this channel",
+        )
+        async def redrive(interaction: discord.Interaction) -> None:
+            count = await self.engine.redrive(interaction.channel_id)
+            await interaction.response.send_message(
+                f"Requeued {count} undeliverable item(s)."
+                if count
+                else "No undeliverable output for this channel.",
+                ephemeral=True,
             )
 
         @self.tree.command(

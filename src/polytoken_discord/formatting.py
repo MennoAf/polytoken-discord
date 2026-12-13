@@ -39,22 +39,49 @@ _YES = frozenset({"yes", "y", "allow", "approve", "true"})
 _NO = frozenset({"no", "n", "deny", "reject", "false"})
 
 
+def _utf16_length(text: str) -> int:
+    """Length in UTF-16 code units, the accounting Discord applies to limits."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def split_message(text: str, limit: int = 1900) -> list[str]:
-    """Split deterministically, preferring line boundaries without discarding text."""
+    """Split deterministically, preferring line boundaries without discarding text.
+
+    Length is measured in UTF-16 code units, so emoji-heavy text cannot exceed
+    the wire limit even though Python's len() counts each emoji once. Overflow
+    never produces a whitespace-only chunk; a short whitespace-only input is
+    still returned as-is.
+    """
     if limit < 32:
         raise ValueError("Message limit is too small.")
     chunks: list[str] = []
-    while len(text) > limit:
-        boundary = text.rfind("\n", 0, limit)
-        if boundary < limit // 2:
-            boundary = limit
-        else:
-            boundary += 1
-        chunks.append(text[:boundary])
-        text = text[boundary:]
-    if text:
+    while _utf16_length(text) > limit:
+        boundary = _split_boundary(text, limit)
+        head, text = text[:boundary], text[boundary:]
+        if head.strip():
+            chunks.append(head)
+    if text.strip():
+        chunks.append(text)
+    elif not chunks and text:
         chunks.append(text)
     return chunks
+
+
+def _split_boundary(text: str, limit: int) -> int:
+    index = 0
+    units = 0
+    for char in text:
+        width = 2 if ord(char) > 0xFFFF else 1
+        if units + width > limit:
+            break
+        units += width
+        index += 1
+    boundary = text.rfind("\n", 0, index)
+    if boundary < index // 2:
+        boundary = index
+    else:
+        boundary += 1
+    return max(boundary, 1)
 
 
 def _object(value: Any) -> dict[str, Any]:

@@ -133,7 +133,7 @@ async def pending_question(bridge, *, discord_message_id=None):
 
 async def test_commands_register_with_expected_parameters(bridge):
     commands = bridge.tree.get_commands()
-    assert len(commands) == 18
+    assert len(commands) == 19
     assert {command.name for command in commands} == {
         "projects",
         "project",
@@ -153,6 +153,7 @@ async def test_commands_register_with_expected_parameters(bridge):
         "facet",
         "selection-recover",
         "bind",
+        "redrive",
     }
     project_group = bridge.tree.get_command("project")
     assert isinstance(project_group, discord.app_commands.Group)
@@ -185,7 +186,7 @@ async def test_setup_registers_guild_commands_and_durable_question_views(
 
     guild = discord.Object(id=GUILD_ID)
     sync.assert_awaited_once_with(guild=guild)
-    assert len(bridge.tree.get_commands(guild=guild)) == 18
+    assert len(bridge.tree.get_commands(guild=guild)) == 19
     assert len(bridge.persistent_views) == 1
     view = bridge.persistent_views[0]
     assert view.is_persistent()

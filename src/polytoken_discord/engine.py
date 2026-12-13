@@ -346,7 +346,7 @@ class Engine:
                     elif uncertain:
                         for item in uncertain:
                             await self.store.add_outbox(
-                                f"uncertain:{item['message_id']}",
+                                f"uncertain:{item['message_id']}:{item['operation_id']}",
                                 row["channel_id"],
                                 f"Message {item['message_id']} has an uncertain delivery outcome. Check /status and the session, then use /recover to acknowledge it or explicitly retry. Later messages are waiting.",
                             )
@@ -425,7 +425,7 @@ class Engine:
             )
             row = await self.store.get_session(item["session_id"])
             await self.store.add_outbox(
-                f"submit-error:{item['message_id']}",
+                f"submit-error:{item['message_id']}:{item['operation_id']}",
                 row["channel_id"],
                 f"Message {item['message_id']} was not confirmed: {exc}",
             )
@@ -870,6 +870,10 @@ class Engine:
             f"State: {snapshot.turn.phase if snapshot and snapshot.turn else 'idle or stopped'}",
             f"Queue: {counts or 'empty'}",
         ]
+        if await self.store.dead_outbox_rows(binding["channel_id"], limit=1):
+            lines.append(
+                "Undeliverable Discord output is parked. Use /queue and /redrive."
+            )
         if row.get("upstream_id"):
             lines.append(f"Local attach: polytoken attach {row['upstream_id']}")
         if snapshot and getattr(snapshot, "selections", None):
@@ -970,6 +974,15 @@ class Engine:
                 )
             raise ValueError("Action must be acknowledge or retry.")
 
+    @staticmethod
+    def _permanent_send_failure(exc: Exception) -> bool:
+        """Discord rejected the content or the destination, not the transport."""
+        return getattr(exc, "status", None) in {400, 403, 404, 413}
+
+    async def redrive(self, channel_id: int) -> int:
+        """Operator-triggered requeue of dead-lettered output for a channel."""
+        return await self.store.redrive_dead_outbox(channel_id)
+
     async def _deliver(self) -> None:
         while not self._stopping:
             try:
@@ -981,10 +994,15 @@ class Engine:
                     except Exception as exc:
                         # A network acknowledgment can be lost after Discord accepted
                         # the send. Delivery is at-least-once, never falsely exactly-once.
-                        delay = min(300, 2 ** min(item.get("attempts", 0) + 1, 8))
-                        await self.store.retry_outbox(
-                            item["id"], type(exc).__name__, delay
-                        )
+                        if self._permanent_send_failure(exc):
+                            # 400/403/404/413 will never succeed; retrying forever
+                            # would starve the channel behind the ordering guard.
+                            await self.store.dead_outbox(item["id"], repr(exc))
+                        else:
+                            delay = min(300, 2 ** min(item.get("attempts", 0) + 1, 8))
+                            await self.store.retry_outbox(
+                                item["id"], type(exc).__name__, delay
+                            )
                     else:
                         await self.store.delivered_outbox(item["id"], message_id)
             except asyncio.CancelledError:
