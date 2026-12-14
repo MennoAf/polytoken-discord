@@ -12,3 +12,4 @@ config.toml
 *.sqlite*
 *.log
 docs/pi-setup.md
+.DS_Store
