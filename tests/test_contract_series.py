@@ -37,19 +37,24 @@ def test_config_accepts_any_patch_within_a_supported_series(tmp_path):
     assert load_settings(versioned_config(tmp_path, "0.10.4")).expected_version == "0.10.4"
 
 
-def test_config_rejects_an_unsupported_series_with_guidance(tmp_path):
-    with pytest.raises(ConfigurationError, match="check-contracts.sh"):
-        load_settings(versioned_config(tmp_path, "0.11.0"))
+def test_config_warns_on_unvalidated_series_but_allows_capability_mode(
+    tmp_path, caplog
+):
+    with caplog.at_level("WARNING"):
+        settings = load_settings(versioned_config(tmp_path, "0.11.0"))
+    assert settings.expected_version == "0.11.0"
+    assert any("check-contracts.sh" in record.message for record in caplog.records)
 
 
 def test_config_rejects_malformed_versions(tmp_path):
-    for bad in ("10", "not-a-version", "a.b.c"):
+    for bad in ("10", "0.10", "0.10.", "not-a-version", "a.b.c"):
         with pytest.raises(ConfigurationError, match="expected_version"):
             load_settings(versioned_config(tmp_path, bad))
 
 
-def test_runtime_rejects_unsupported_series_but_accepts_both_supported():
+def test_runtime_accepts_validated_and_unvalidated_series_but_rejects_malformed():
     PolytokenRuntime("polytoken", expected_version="0.9.11")
     PolytokenRuntime("polytoken", expected_version="0.10.3")
-    with pytest.raises(RuntimeIncompatible, match="check-contracts.sh"):
-        PolytokenRuntime("polytoken", expected_version="11.0.0")
+    PolytokenRuntime("polytoken", expected_version="11.0.0")
+    with pytest.raises(RuntimeIncompatible):
+        PolytokenRuntime("polytoken", expected_version="0.10.")

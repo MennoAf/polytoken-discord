@@ -13,7 +13,14 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import DEFAULT_CONFIG, ConfigurationError, load_settings
+from .config import (
+    DEFAULT_CONFIG,
+    SUPPORTED_CONTRACT_SERIES,
+    ConfigurationError,
+    contract_series,
+    load_settings,
+)
+from .runtime_types import RuntimeIncompatible
 
 EXAMPLE = """# Edit the Discord IDs and code root before running doctor.
 [discord]
@@ -72,7 +79,21 @@ async def doctor(config_path: Path) -> None:
     )
     try:
         version = await runtime.check_version()
-        print(f"[ok] Polytoken {version}; supported adapter contract")
+        if contract_series(version) in SUPPORTED_CONTRACT_SERIES:
+            print(f"[ok] Polytoken {version}; validated contract series")
+        else:
+            print(
+                f"[notice] Polytoken {version} is outside validated contract series "
+                f"({', '.join(SUPPORTED_CONTRACT_SERIES)}); using capability-based compatibility"
+            )
+        if hasattr(runtime, "check_contracts"):
+            issues = await runtime.check_contracts()
+            if issues:
+                raise RuntimeIncompatible(
+                    "Breaking contract drift detected: " + "; ".join(issues),
+                    code="contract_drift",
+                )
+            print("[ok] Live CLI and OpenAPI contract surface verified")
         discovery = ProjectDiscovery(settings)
         available = await discovery.refresh()
         print(

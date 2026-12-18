@@ -12,7 +12,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from .config import Settings
+from .config import Project, Settings
 from .discovery import ProjectDiscovery
 from .engine import Engine
 from .formatting import (
@@ -25,6 +25,50 @@ from .storage import StorageError, Store
 
 log = logging.getLogger(__name__)
 USER_ERRORS = (ValueError, StorageError, PolytokenError)
+
+
+def _ranked_projects(projects, needle: str) -> list[Project]:
+    """Order projects for autocomplete: basename matches come first.
+
+    Discord caps autocomplete responses at 25 choices. Ranking exact and
+    prefix basename matches ahead of loose label substrings keeps a typed
+    folder name visible even in a long list.
+    """
+    query = needle.strip().lower()
+    scored: list[tuple[int, str, str, Project]] = []
+    for project in projects:
+        label = project.display_name
+        basename = project.path.name.lower()
+        haystack = f"{label} {project.name}".lower()
+        if query and query not in haystack:
+            continue
+        if not query:
+            rank = 3
+        elif basename == query:
+            rank = 0
+        elif basename.startswith(query):
+            rank = 1
+        elif query in basename:
+            rank = 2
+        else:
+            rank = 3
+        scored.append((rank, label.casefold(), project.name, project))
+    scored.sort()
+    return [project for _, _, _, project in scored]
+
+
+def format_available_projects(projects, limit: int = 25) -> str:
+    names = [project.display_name for project in projects]
+    lines = [
+        f"{len(names)} project folders available. Use /pin to choose one and "
+        "open its channel."
+    ]
+    lines.extend(f"- {name}" for name in names[:limit])
+    if len(names) > limit:
+        lines.append(
+            f"…and {len(names) - limit} more; type in /pin to search them all."
+        )
+    return "\n".join(lines)
 
 
 class OwnerTree(app_commands.CommandTree):
@@ -684,9 +728,7 @@ class BridgeClient(discord.Client):
             return []
         return [
             app_commands.Choice(name=project.display_name[:100], value=project.name)
-            for project in self.discovery.projects()
-            if current.lower() in project.display_name.lower()
-            or current.lower() in project.name.lower()
+            for project in _ranked_projects(self.discovery.projects(), current)
         ][:25]
 
     async def _selection_choices(
@@ -927,20 +969,17 @@ class BridgeClient(discord.Client):
             await interaction.response.defer(ephemeral=True)
             available = await self.discovery.refresh()
             bindings = await self.store.list_bindings()
-            lines = [
-                f"{len(available)} project folders available. Use /pin to choose one and open its channel."
-            ]
-            for project in available[:15]:
+            lines = [format_available_projects(available)]
+            for project in available:
                 channels = [
                     f"<#{item['channel_id']}>"
                     for item in bindings
                     if item["project_path"] == str(project.path)
                 ]
-                lines.append(
-                    f"**{project.display_name}** — {', '.join(channels) or 'not pinned'}"
-                )
-            if len(available) > 15:
-                lines.append("The /pin picker has all available folders across pages.")
+                if channels:
+                    lines.append(
+                        f"**{project.display_name}** — {', '.join(channels)}"
+                    )
             lines.extend(
                 f"Discovery notice: {warning}"
                 for warning in self.discovery.warnings[:3]

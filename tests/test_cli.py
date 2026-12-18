@@ -166,3 +166,45 @@ async def test_doctor_closes_runtime_after_missing_token(
     with pytest.raises(ConfigurationError, match="POLYTOKEN_DOCTOR_TEST_TOKEN"):
         await cli.doctor(doctor_config)
     assert fake_runtime[0].closed
+
+
+@pytest.mark.asyncio
+async def test_doctor_verifies_contracts_and_rejects_breaking_drift(
+    doctor_config, monkeypatch, capsys
+):
+    from polytoken_discord import runtime
+    from polytoken_discord.runtime_types import RuntimeIncompatible
+
+    instances = []
+
+    class ContractRuntime:
+        def __init__(self, **_kwargs):
+            self.closed = False
+            self.issues = []
+            instances.append(self)
+
+        async def check_version(self):
+            return "0.11.0"
+
+        async def check_contracts(self):
+            return self.issues
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(runtime, "PolytokenRuntime", ContractRuntime)
+    monkeypatch.setenv("POLYTOKEN_DOCTOR_TEST_TOKEN", "synthetic-token")
+    await cli.doctor(doctor_config)
+    out = capsys.readouterr().out
+    assert "outside validated contract series" in out
+    assert "Live CLI and OpenAPI contract surface verified" in out
+    assert instances[0].closed
+
+    class BrokenRuntime(ContractRuntime):
+        async def check_contracts(self):
+            return ["Missing required daemon endpoint: GET /sync"]
+
+    monkeypatch.setattr(runtime, "PolytokenRuntime", BrokenRuntime)
+    with pytest.raises(RuntimeIncompatible, match="Breaking contract drift"):
+        await cli.doctor(doctor_config)
+    assert instances[-1].closed

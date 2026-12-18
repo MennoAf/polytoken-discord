@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG = Path("~/.config/polytoken-discord/config.toml")
 
@@ -25,12 +28,11 @@ DEFAULT_ENVIRONMENT_PASSTHROUGH = (
 
 ENVIRONMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# Contract series this adapter holds validated native contracts for. Patch
-# releases inside a listed series are accepted automatically (a 0.10.4 binary
-# works with a 0.10.x pin; 0.10.0 through 0.10.3 proved purely additive). A
-# new minor series must be validated first: run scripts/check-contracts.sh
-# against its binary, export the contracts under contracts/<version>/, then
-# add its series here.
+# Validated contract series this adapter holds exported native contracts for.
+# Unvalidated minor series are allowed with a warning; runtime compatibility is
+# enforced via /sync protocol version 1 and REQUIRED_FEATURES. To validate a new
+# series, run scripts/check-contracts.sh against its binary, export the
+# contracts under contracts/<version>/, and add its series here.
 SUPPORTED_CONTRACT_SERIES = ("0.9", "0.10")
 DEFAULT_EXPECTED_VERSION = "0.10.3"
 
@@ -47,7 +49,10 @@ class Project:
 
     @property
     def display_name(self) -> str:
-        return self.label or self.name
+        # Unlabeled aliases surface as the folder name they point at, not the
+        # alias key ("aio" -> "AIO_cleanroom"), so the picker matches what the
+        # operator sees on disk.
+        return self.label or self.path.name
 
 
 @dataclass(frozen=True)
@@ -123,8 +128,12 @@ def _positive_int(value: object, field: str, maximum: int | None = None) -> int:
 
 def contract_series(version: str) -> str:
     """Return the major.minor contract series of a version string."""
-    parts = version.split(".")
-    if len(parts) < 2 or not all(part.isdigit() for part in parts[:2]):
+    parts = version.strip().split(".")
+    if (
+        len(parts) < 3
+        or not all(part.isdigit() for part in parts[:2])
+        or not parts[2].strip()
+    ):
         raise ConfigurationError(
             f"expected_version must look like X.Y.Z: {version!r}"
         )
@@ -217,12 +226,13 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
                 f"runtime.expected_version is invalid: {exc}"
             ) from exc
         if series not in SUPPORTED_CONTRACT_SERIES:
-            raise ConfigurationError(
-                f"This adapter holds validated native contracts for series "
-                f"{', '.join(SUPPORTED_CONTRACT_SERIES)} only. To support series "
-                f"{series}: run scripts/check-contracts.sh against that binary, "
-                "export the contracts under contracts/<version>/, and add the "
-                "series to SUPPORTED_CONTRACT_SERIES."
+            log.warning(
+                "runtime.expected_version %s (series %s) is outside validated contract "
+                "series (%s); continuing with capability-based compatibility checks. "
+                "Run scripts/check-contracts.sh to validate this release.",
+                version,
+                series,
+                ", ".join(SUPPORTED_CONTRACT_SERIES),
             )
         projects: dict[str, Project] = {}
         for name, section in data.get("projects", {}).items():

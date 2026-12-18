@@ -98,7 +98,7 @@ def test_authorization_requires_both_configured_guild_and_owner(
         ("max_sessions = 3", "max_sessions = 0"),
         ("max_sessions = 3", "max_sessions = 33"),
         ("cli_timeout_seconds = 180", "cli_timeout_seconds = 601"),
-        ('expected_version = "0.9.11"', 'expected_version = "0.11.0"'),
+        ('expected_version = "0.9.11"', 'expected_version = "not-a-version"'),
         ('token_env = "POLYTOKEN_TEST_TOKEN"', 'token_env = "1BAD_NAME"'),
     ],
 )

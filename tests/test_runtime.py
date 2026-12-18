@@ -548,6 +548,38 @@ async def test_oversized_successful_mutation_stays_ambiguous(daemon):
         await runtime.submit(session, "message", operation_context=context())
 
 
+async def test_empty_successful_mutation_body_is_a_verified_clear(daemon):
+    runtime, session, handlers, seen, _ = daemon
+    handlers["/clear"] = lambda _r, _b: web.Response(status=200)
+    await runtime.clear_context(session)
+    assert [entry["path"] for entry in seen if entry["path"] == "/clear"] == ["/clear"]
+
+
+async def test_empty_successful_mutation_body_is_a_verified_terminate(daemon):
+    runtime, session, handlers, _, _ = daemon
+    handlers["/terminate"] = lambda _r, _b: web.Response(status=200)
+    await runtime.stop(session)
+
+
+async def test_empty_successful_read_stays_incompatible(daemon):
+    runtime, session, handlers, _, _ = daemon
+
+    def empty_state(request, _body):
+        assert request.method == "GET"
+        return web.Response(status=200)
+
+    handlers["/state"] = empty_state
+    with pytest.raises(RuntimeIncompatible):
+        await runtime.snapshot(session)
+
+
+async def test_nonempty_invalid_mutation_body_stays_ambiguous(daemon):
+    runtime, session, handlers, _, _ = daemon
+    handlers["/clear"] = lambda _r, _b: web.Response(text="ok", status=200)
+    with pytest.raises(RuntimeAmbiguous):
+        await runtime.clear_context(session)
+
+
 async def test_attachment_chunks_are_bound_to_the_requested_artifact(daemon):
     runtime, session, handlers, _, _ = daemon
     artifact = "A" * 22
@@ -570,7 +602,116 @@ async def test_attachment_chunks_are_bound_to_the_requested_artifact(daemon):
 
 def test_untested_releases_are_not_enabled_by_changing_configuration():
     with pytest.raises(RuntimeIncompatible):
-        PolytokenRuntime("polytoken", expected_version="99.0.0")
+        PolytokenRuntime("polytoken", expected_version="not-a-version")
+
+
+async def test_patch_release_in_supported_series_is_accepted_by_ready_and_snapshot(
+    daemon, monkeypatch
+):
+    _, session, handlers, _, _ = daemon
+    handlers["/health"] = lambda _r, _b: web.json_response({"session_id": SESSION_ID})
+    handlers["/version"] = lambda _r, _b: web.json_response({"version": "0.10.4"})
+
+    runtime = PolytokenRuntime("polytoken", expected_version="0.10.3", http_timeout=2)
+
+    async def discover(_session_id):
+        return session
+
+    monkeypatch.setattr(runtime, "discover", discover)
+    try:
+        ready_session = await runtime._ready(SESSION_ID)
+        assert ready_session.session_id == SESSION_ID
+        snapshot = await runtime.snapshot(session)
+        assert snapshot.session_id == SESSION_ID
+        assert runtime.detected_daemon_versions[SESSION_ID] == "0.10.4"
+    finally:
+        await runtime.close()
+
+
+async def test_unvalidated_minor_series_is_accepted_with_one_time_warning(
+    daemon, monkeypatch, caplog
+):
+    _, session, handlers, _, _ = daemon
+    handlers["/health"] = lambda _r, _b: web.json_response({"session_id": SESSION_ID})
+    handlers["/version"] = lambda _r, _b: web.json_response({"version": "0.11.0"})
+
+    runtime = PolytokenRuntime("polytoken", expected_version="0.10.3", http_timeout=2)
+
+    async def discover(_session_id):
+        return session
+
+    monkeypatch.setattr(runtime, "discover", discover)
+    try:
+        with caplog.at_level("WARNING"):
+            await runtime._ready(SESSION_ID)
+            await runtime.snapshot(session)
+            await runtime.snapshot(session)
+        daemon_warnings = [
+            r for r in caplog.records if "Polytoken daemon 0.11.0" in r.message
+        ]
+        assert len(daemon_warnings) == 1
+        assert runtime.detected_daemon_versions[SESSION_ID] == "0.11.0"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("bad_version", ["0.10.", "", "not-a-version"])
+async def test_invalid_daemon_version_is_rejected_by_ready_and_snapshot(
+    daemon, monkeypatch, bad_version
+):
+    _, session, handlers, _, _ = daemon
+    handlers["/health"] = lambda _r, _b: web.json_response({"session_id": SESSION_ID})
+    handlers["/version"] = lambda _r, _b: web.json_response({"version": bad_version})
+
+    runtime = PolytokenRuntime("polytoken", expected_version="0.10.3", http_timeout=2)
+
+    async def discover(_session_id):
+        return session
+
+    monkeypatch.setattr(runtime, "discover", discover)
+    try:
+        with pytest.raises(RuntimeIncompatible) as ready_exc:
+            await runtime._ready(SESSION_ID)
+        assert ready_exc.value.code == "daemon_version"
+
+        with pytest.raises(RuntimeIncompatible) as snapshot_exc:
+            await runtime.snapshot(session)
+        assert snapshot_exc.value.code == "daemon_version"
+    finally:
+        await runtime.close()
+
+
+async def test_check_version_returns_detected_version_and_warns_on_new_series(
+    monkeypatch, caplog
+):
+    runtime = PolytokenRuntime("polytoken", expected_version="0.10.3")
+
+    async def fake_cli_patch(*_args, **_kwargs):
+        return "polytoken 0.10.4\n"
+
+    monkeypatch.setattr(runtime, "_run_cli", fake_cli_patch)
+    assert await runtime.check_version() == "0.10.4"
+    assert runtime.detected_cli_version == "0.10.4"
+
+    runtime_new = PolytokenRuntime("polytoken", expected_version="0.10.3")
+
+    async def fake_cli_minor(*_args, **_kwargs):
+        return "polytoken 0.11.0\n"
+
+    monkeypatch.setattr(runtime_new, "_run_cli", fake_cli_minor)
+    with caplog.at_level("WARNING"):
+        assert await runtime_new.check_version() == "0.11.0"
+    assert any("Polytoken cli 0.11.0" in r.message for r in caplog.records)
+
+    runtime_bad = PolytokenRuntime("polytoken", expected_version="0.10.3")
+
+    async def fake_cli_bad(*_args, **_kwargs):
+        return "unexpected output\n"
+
+    monkeypatch.setattr(runtime_bad, "_run_cli", fake_cli_bad)
+    with pytest.raises(RuntimeIncompatible) as exc:
+        await runtime_bad.check_version()
+    assert exc.value.code == "binary_version"
 
 
 @pytest.mark.parametrize("failing_phase", ["readiness", "client_context"])

@@ -11,16 +11,19 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 import re
 import stat
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from .config import (
+    ConfigurationError,
     DEFAULT_EXPECTED_VERSION,
     SUPPORTED_CONTRACT_SERIES,
     contract_series,
 )
+from .contracts import verify_cli_contract, verify_openapi_contract
 from .runtime_types import CompactionStart
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -28,6 +31,8 @@ from typing import Any
 from urllib.parse import quote
 
 import aiohttp
+
+log = logging.getLogger(__name__)
 
 from .runtime_types import (
     ActiveSelections,
@@ -355,7 +360,7 @@ def parse_snapshot(
     """
     if raw.get("version") != 1:
         raise RuntimeIncompatible(
-            "Unsupported Polytoken synchronization version.",
+            f"Unsupported Polytoken synchronization version: {raw.get('version')!r} (expected 1).",
             code="sync_version",
         )
     features = frozenset(_string_tuple(raw.get("features", []), "features"))
@@ -516,14 +521,13 @@ class PolytokenRuntime:
         max_history_bytes: int = 64 * 1024 * 1024,
         environment: Mapping[str, str] | None = None,
     ) -> None:
-        series = contract_series(expected_version)
-        if series not in SUPPORTED_CONTRACT_SERIES:
+        try:
+            series = contract_series(expected_version)
+        except ConfigurationError as exc:
             raise RuntimeIncompatible(
-                "This adapter has a verified native contract only for series "
-                f"{', '.join(SUPPORTED_CONTRACT_SERIES)}. Series {series} needs "
-                "scripts/check-contracts.sh validation and a contracts export first.",
-                code="unsupported_release",
-            )
+                f"Invalid expected_version {expected_version!r}: {exc}",
+                code="invalid_version",
+            ) from exc
         self._contract_series = series
         if (
             min(
@@ -552,6 +556,29 @@ class PolytokenRuntime:
         self._version_checked = False
         self._version_lock = asyncio.Lock()
         self._checked_epochs: set[tuple[str, str]] = set()
+        self.detected_cli_version: str | None = None
+        self.detected_daemon_versions: dict[str, str] = {}
+        self._warned_versions: set[str] = set()
+
+    def _note_unvalidated_version(
+        self, source: str, version: str, series: str
+    ) -> None:
+        """Log a one-time warning when running on an unvalidated minor series."""
+        if series in SUPPORTED_CONTRACT_SERIES:
+            return
+        key = f"{source}:{version}"
+        if key in self._warned_versions:
+            return
+        self._warned_versions.add(key)
+        log.warning(
+            "Polytoken %s %s (series %s) is outside validated contract series (%s); "
+            "continuing via /sync protocol v1 capability checks. Run "
+            "scripts/check-contracts.sh to validate this release.",
+            source,
+            version,
+            series,
+            ", ".join(SUPPORTED_CONTRACT_SERIES),
+        )
 
     async def __aenter__(self) -> PolytokenRuntime:
         return self
@@ -653,18 +680,42 @@ class PolytokenRuntime:
             ) from exc
 
     async def check_version(self) -> str:
-        """Reject an untested installed release before any launch or resume."""
+        """Verify the installed Polytoken binary reports a valid semantic version."""
         async with self._version_lock:
             if not self._version_checked:
                 value = (await self._run_cli("--version")).strip()
-                if not value.startswith(f"polytoken {self._contract_series}."):
+                if not value.startswith("polytoken "):
                     raise RuntimeIncompatible(
-                        "The configured binary does not match supported contract "
-                        f"series {self._contract_series}: {value!r}.",
+                        f"The configured binary returned an unexpected version string: {value!r}.",
                         code="binary_version",
                     )
+                cli_version = value.removeprefix("polytoken ").strip()
+                try:
+                    cli_series = contract_series(cli_version)
+                except ConfigurationError as exc:
+                    raise RuntimeIncompatible(
+                        f"The configured binary returned an unexpected version string: {value!r}.",
+                        code="binary_version",
+                    ) from exc
+                self.detected_cli_version = cli_version
+                self._note_unvalidated_version("cli", cli_version, cli_series)
                 self._version_checked = True
-        return self.expected_version
+        assert self.detected_cli_version is not None
+        return self.detected_cli_version
+
+    async def check_contracts(self) -> list[str]:
+        """Verify the live binary still exposes all required CLI and HTTP surfaces."""
+        commands_raw = await self._run_cli("print", "commands")
+        openapi_raw = await self._run_cli("print", "openapi")
+        try:
+            commands_doc = json.loads(commands_raw)
+            openapi_doc = json.loads(openapi_raw)
+        except ValueError as exc:
+            raise RuntimeIncompatible(
+                "Polytoken returned invalid JSON while exporting contracts.",
+                code="invalid_cli_output",
+            ) from exc
+        return verify_cli_contract(commands_doc) + verify_openapi_contract(openapi_doc)
 
     @staticmethod
     def _session_from_record(record: Any) -> Session:
@@ -733,6 +784,24 @@ class PolytokenRuntime:
             code="session_not_running",
         )
 
+    def _validate_daemon_version(
+        self, version_payload: JsonObject, *, session_id: str | None = None
+    ) -> str:
+        """Verify the running daemon reports a valid version; warn if unvalidated."""
+        raw_version = version_payload.get("version")
+        daemon_version = raw_version.strip() if isinstance(raw_version, str) else ""
+        try:
+            daemon_series = contract_series(daemon_version)
+        except ConfigurationError as exc:
+            raise RuntimeIncompatible(
+                f"The running daemon reported an invalid version ({daemon_version or 'unknown'}).",
+                code="daemon_version",
+            ) from exc
+        if session_id is not None:
+            self.detected_daemon_versions[session_id] = daemon_version
+        self._note_unvalidated_version("daemon", daemon_version, daemon_series)
+        return daemon_version
+
     async def _ready(self, session_id: str) -> Session:
         deadline = asyncio.get_running_loop().time() + self.cli_timeout
         while True:
@@ -745,12 +814,7 @@ class PolytokenRuntime:
                         code="session_identity_mismatch",
                     )
                 version = await self._request_json(session, "GET", "/version")
-                daemon_version = str(version.get("version", ""))
-                if not daemon_version.startswith(f"{self._contract_series}."):
-                    raise RuntimeIncompatible(
-                        "The running daemon version is unsupported.",
-                        code="daemon_version",
-                    )
+                self._validate_daemon_version(version, session_id=session_id)
                 return session
             except RuntimeTransient as exc:
                 if asyncio.get_running_loop().time() >= deadline:
@@ -898,6 +962,11 @@ class PolytokenRuntime:
                     decoded = None
                 if not 200 <= response.status < 300:
                     self._raise_http(response.status, decoded, mutation=mutation)
+                if not content and mutation:
+                    # Bare-success mutations (POST /clear, POST /terminate)
+                    # return an empty 200; the status line is the whole
+                    # acknowledgment. Non-empty garbage still fails below.
+                    return {}
                 if not isinstance(decoded, dict):
                     error = RuntimeAmbiguous if mutation else RuntimeIncompatible
                     raise error(
@@ -927,11 +996,7 @@ class PolytokenRuntime:
         key = (session.session_id, epoch)
         if key not in self._checked_epochs:
             version = await self._request_json(session, "GET", "/version")
-            if version.get("version") != self.expected_version:
-                raise RuntimeIncompatible(
-                    "The running daemon version is unsupported.",
-                    code="daemon_version",
-                )
+            self._validate_daemon_version(version, session_id=session.session_id)
             self._checked_epochs.add(key)
         # Native 0.9.11 can leave generic interrogatives out of /sync even
         # while /state reports a blocking request. Always read the bounded,

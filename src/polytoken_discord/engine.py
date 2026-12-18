@@ -12,7 +12,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any
 
-from .config import Project, Settings
+from .config import (
+    SUPPORTED_CONTRACT_SERIES,
+    ConfigurationError,
+    Project,
+    Settings,
+    contract_series,
+)
 from .formatting import parse_answer, question_text, split_message
 from .runtime_types import (
     OperationContext,
@@ -920,6 +926,21 @@ class Engine:
             )
         if row.get("upstream_id"):
             lines.append(f"Local attach: polytoken attach {row['upstream_id']}")
+        daemon_versions = getattr(self.runtime, "detected_daemon_versions", {})
+        upstream_id = row.get("upstream_id")
+        runtime_version = (
+            daemon_versions.get(upstream_id)
+            if isinstance(daemon_versions, dict) and upstream_id
+            else None
+        ) or getattr(self.runtime, "detected_cli_version", None)
+        if isinstance(runtime_version, str) and runtime_version:
+            suffix = ""
+            try:
+                if contract_series(runtime_version) not in SUPPORTED_CONTRACT_SERIES:
+                    suffix = " (unvalidated series; using protocol v1 capabilities)"
+            except ConfigurationError:
+                pass
+            lines.append(f"Runtime: polytoken {runtime_version}{suffix}")
         if snapshot and getattr(snapshot, "selections", None):
             current = self._selection_data(snapshot)
             lines.append(

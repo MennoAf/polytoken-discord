@@ -265,12 +265,21 @@ class ProjectDiscovery:
         return self._last_refreshed_at
 
     def projects(self) -> tuple[Project, ...]:
-        return tuple(
-            sorted(
-                (record.project for record in self._records.values()),
-                key=lambda project: (project.display_name.casefold(), project.name),
-            )
-        )
+        seen: set[Path] = set()
+        ordered: list[Project] = []
+        for record in sorted(
+            self._records.values(),
+            key=lambda record: (
+                record.project.display_name.casefold(),
+                record.project.name,
+            ),
+        ):
+            # Multiple explicit aliases may target one folder; list it once.
+            if record.project.path in seen:
+                continue
+            seen.add(record.project.path)
+            ordered.append(record.project)
+        return tuple(ordered)
 
     async def refresh(self) -> tuple[Project, ...]:
         async with self._refresh_lock:

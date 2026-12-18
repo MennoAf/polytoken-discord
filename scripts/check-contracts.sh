@@ -4,19 +4,26 @@
 # series: exit 0 means the surfaces are identical, exit 1 means drift (the
 # diff is printed) or missing bundled contracts, exit 2 means usage error.
 #
-# Usage: scripts/check-contracts.sh <polytoken-binary> [contracts-dir]
+# Usage: scripts/check-contracts.sh [--compat] <polytoken-binary> [contracts-dir]
 set -eu
 
+compat_only=0
+if [ "${1:-}" = "--compat" ]; then
+    compat_only=1
+    shift
+fi
+
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ] || [ "$#" -lt 1 ]; then
-    echo "Usage: scripts/check-contracts.sh <polytoken-binary> [contracts-dir]" >&2
+    echo "Usage: scripts/check-contracts.sh [--compat] <polytoken-binary> [contracts-dir]" >&2
     exit 2
 fi
 
 binary=$1
 dir=${2:-}
+repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 version=$("$binary" --version | awk '{print $2}')
 if [ -z "$dir" ]; then
-    dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/../contracts/$version"
+    dir="$repo_root/contracts/$version"
 fi
 
 tmp=$(mktemp -d)
@@ -25,6 +32,12 @@ trap 'rm -rf "$tmp"' EXIT
 "$binary" print openapi > "$tmp/openapi.json"
 "$binary" print event-schema > "$tmp/event-schema.json"
 "$binary" print sync-event-schema > "$tmp/sync-event-schema.json"
+
+if [ "$compat_only" -eq 1 ]; then
+    PYTHONPATH="$repo_root/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m polytoken_discord.contracts \
+        "$tmp/commands.json" "$tmp/openapi.json"
+    exit $?
+fi
 
 if [ ! -d "$dir" ]; then
     echo "No bundled contracts for $version (expected $dir)." >&2
