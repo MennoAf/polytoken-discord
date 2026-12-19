@@ -1,7 +1,9 @@
 """CLI setup, credential hygiene, and exclusive instance ownership."""
 
+import asyncio
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -11,7 +13,8 @@ from pathlib import Path
 import pytest
 
 from polytoken_discord import cli
-from polytoken_discord.config import ConfigurationError
+from polytoken_discord.config import ConfigurationError, load_settings
+from polytoken_discord.storage import Store
 
 
 @pytest.fixture(autouse=True)
@@ -208,3 +211,218 @@ async def test_doctor_verifies_contracts_and_rejects_breaking_drift(
     with pytest.raises(RuntimeIncompatible, match="Breaking contract drift"):
         await cli.doctor(doctor_config)
     assert instances[-1].closed
+
+
+@pytest.fixture
+def send_file_config(tmp_path):
+    """A send-file config with a tiny attachment limit for cheap size tests."""
+    project = tmp_path / "project"
+    project.mkdir()
+    config = tmp_path / "send-file.toml"
+    config.write_text(
+        f"""[discord]
+guild_id = 10
+owner_ids = [30]
+token_env = "POLYTOKEN_SEND_FILE_TEST_TOKEN"
+attachment_limit_bytes = 64
+[runtime]
+binary = {json.dumps(str(tmp_path / "unused-binary"))}
+expected_version = "0.9.11"
+[storage]
+path = {json.dumps(str(tmp_path / "state" / "gateway.sqlite3"))}
+[projects.alpha]
+path = {json.dumps(str(project))}
+""",
+        encoding="utf-8",
+    )
+    return config
+
+
+def seed_session(config, channel_id):
+    """Bind a session to channel_id through the real store (setup only)."""
+
+    async def seed():
+        store = await Store.open(load_settings(config).database)
+        try:
+            return await store.pin(10, channel_id, "alpha", str(load_settings(config).projects["alpha"].path))
+        finally:
+            await store.close()
+
+    return asyncio.run(seed())
+
+
+def load_outbox(config):
+    async def load():
+        store = await Store.open(load_settings(config).database)
+        try:
+            async with store._connection.execute(
+                "SELECT * FROM outbox ORDER BY id"
+            ) as cursor:
+                return [dict(row) async for row in cursor]
+        finally:
+            await store.close()
+
+    return asyncio.run(load())
+
+
+def test_send_file_queues_attachments_for_explicit_channel(
+    send_file_config, tmp_path, capsys, monkeypatch
+):
+    monkeypatch.delenv("POLYTOKEN_SEND_FILE_TEST_TOKEN", raising=False)
+    first = tmp_path / "report.txt"
+    second = tmp_path / "notes.md"
+    first.write_bytes(b"report-bytes")
+    second.write_bytes(b"notes-bytes")
+
+    exit_code = cli.main(
+        [
+            "--config",
+            str(send_file_config),
+            "send-file",
+            "--channel",
+            "777",
+            "--file",
+            str(first),
+            "--file",
+            str(second),
+            "--caption",
+            "See attached",
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    key = re.search(r"outbox key ([0-9a-f]+)", out).group(1)
+    settings = load_settings(send_file_config)
+    staged_directory = settings.attachment_directory / "channel-777" / "out" / key
+    rows = load_outbox(send_file_config)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["key"] == key
+    assert row["channel_id"] == 777
+    assert row["content"] == "See attached"
+    assert row["state"] == "pending"
+    attachments = json.loads(row["attachments"])
+    assert [entry["filename"] for entry in attachments] == ["report.txt", "notes.md"]
+    for entry in attachments:
+        staged = Path(entry["path"])
+        assert staged.parent == staged_directory
+        assert stat.S_IMODE(staged.stat().st_mode) == 0o600
+        assert staged.read_bytes() in (b"report-bytes", b"notes-bytes")
+    # The token never had to exist for the enqueue path to work.
+    assert "POLYTOKEN_SEND_FILE_TEST_TOKEN" not in out
+
+
+def test_send_file_resolves_channel_from_session(send_file_config, tmp_path):
+    source = tmp_path / "artifact.log"
+    source.write_bytes(b"log-bytes")
+    binding = seed_session(send_file_config, 555)
+
+    exit_code = cli.main(
+        [
+            "--config",
+            str(send_file_config),
+            "send-file",
+            "--session",
+            binding["session_id"],
+            "--file",
+            str(source),
+        ]
+    )
+
+    assert exit_code == 0
+    row = load_outbox(send_file_config)[0]
+    assert row["channel_id"] == 555
+    staged = json.loads(row["attachments"])[0]
+    expected_scope = binding["session_id"]
+    assert Path(staged["path"]).parent == (
+        load_settings(send_file_config).attachment_directory
+        / expected_scope
+        / "out"
+        / row["key"]
+    )
+    assert Path(staged["path"]).read_bytes() == b"log-bytes"
+
+
+def test_send_file_defaults_to_the_most_recent_session(send_file_config, tmp_path, capsys):
+    import sqlite3
+
+    seed_session(send_file_config, 444)
+    seed_session(send_file_config, 555)
+    database = str(load_settings(send_file_config).database)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE sessions SET updated_at = updated_at + 10 WHERE channel_id = 555"
+        )
+    source = tmp_path / "default.txt"
+    source.write_bytes(b"default-bytes")
+
+    exit_code = cli.main(
+        ["--config", str(send_file_config), "send-file", "--file", str(source)]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "most recently updated session" in out
+    assert "(channel 555)" in out
+    row = load_outbox(send_file_config)[0]
+    assert row["channel_id"] == 555
+
+
+def test_send_file_rejects_oversized_file_before_staging(send_file_config, tmp_path, capsys):
+    oversized = tmp_path / "big.bin"
+    oversized.write_bytes(b"x" * 65)
+
+    exit_code = cli.main(
+        [
+            "--config",
+            str(send_file_config),
+            "send-file",
+            "--channel",
+            "777",
+            "--file",
+            str(oversized),
+        ]
+    )
+
+    assert exit_code == 2
+    assert "exceeds the configured attachment limit" in capsys.readouterr().err
+    assert load_outbox(send_file_config) == []
+    assert not load_settings(send_file_config).attachment_directory.exists()
+
+
+def test_send_file_rejects_missing_files_and_unknown_sessions(
+    send_file_config, tmp_path, capsys
+):
+    missing = tmp_path / "absent.txt"
+    exit_code = cli.main(
+        [
+            "--config",
+            str(send_file_config),
+            "send-file",
+            "--channel",
+            "777",
+            "--file",
+            str(missing),
+        ]
+    )
+    assert exit_code == 2
+    assert "Not a readable file" in capsys.readouterr().err
+
+    present = tmp_path / "anything.txt"
+    present.write_bytes(b"content")
+    exit_code = cli.main(
+        [
+            "--config",
+            str(send_file_config),
+            "send-file",
+            "--session",
+            "no-such-session",
+            "--file",
+            str(present),
+        ]
+    )
+    assert exit_code == 2
+    assert "Unknown session" in capsys.readouterr().err
+    assert load_outbox(send_file_config) == []
+    assert not load_settings(send_file_config).attachment_directory.exists()

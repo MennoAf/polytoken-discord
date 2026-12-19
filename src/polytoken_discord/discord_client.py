@@ -8,6 +8,7 @@ import hashlib
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -21,7 +22,7 @@ from .formatting import (
     interaction_kind,
 )
 from .runtime_types import PolytokenError
-from .storage import StorageError, Store
+from .storage import StorageError, Store, sanitize_filename
 
 log = logging.getLogger(__name__)
 USER_ERRORS = (ValueError, StorageError, PolytokenError)
@@ -624,10 +625,82 @@ class BridgeClient(discord.Client):
             question = await self.store.get_question(metadata["question_id"])
             if question and question["status"] != "resolved":
                 view = self._register_question_view(question)
-        message = await channel.send(
-            item["content"], view=view, allowed_mentions=discord.AllowedMentions.none()
-        )
+        uploads: list[discord.File] = []
+        staged = item.get("attachments") or []
+        if staged:
+            uploads = self._open_outbound_attachments(staged)
+        try:
+            message = await channel.send(
+                item["content"],
+                files=uploads or None,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except BaseException:
+            for upload in uploads:
+                with contextlib.suppress(Exception):
+                    upload.close()
+            raise
+        for upload in uploads:
+            upload.close()
+        # Discord acknowledged the send, so the staged copies are no longer
+        # needed. On any failure above they survive untouched for retry.
+        await self._remove_staged(staged)
         return message.id
+
+    def _open_outbound_attachments(self, attachments: Any) -> list[discord.File]:
+        """Validate staged outbound attachments and open their file handles.
+
+        Each entry is a {"path", "filename"} object produced by
+        storage.stage_outbound_files; path must live under the bridge's
+        attachment staging area so an outbox row can never send an arbitrary
+        local file. Per-file and total sizes mirror the inbound upload cap.
+        """
+        limit = self.settings.attachment_limit_bytes
+        staging_root = self.settings.attachment_directory.resolve()
+        total = 0
+        uploads: list[discord.File] = []
+        for entry in attachments:
+            path = Path(str(entry["path"])).resolve()
+            if not path.is_relative_to(staging_root) or not path.is_file():
+                raise ValueError(
+                    "Staged attachment is missing or outside the bridge "
+                    f"staging area: {path}"
+                )
+            size = path.stat().st_size
+            if size > limit:
+                raise ValueError(
+                    f"Staged attachment exceeds the configured limit: {path.name}"
+                )
+            total += size
+            if total > limit:
+                raise ValueError(
+                    "Staged attachments exceed the configured total upload limit."
+                )
+            uploads.append(
+                discord.File(
+                    str(path),
+                    filename=sanitize_filename(
+                        str(entry.get("filename") or path.name)
+                    ),
+                )
+            )
+        return uploads
+
+    async def _remove_staged(self, attachments: Any) -> None:
+        """Delete delivered staged files, then their empty staging directories.
+
+        The layout is <attachment_directory>/<scope>/out/<key>/<name>; the key
+        directory and its out/ parent are removed only when empty, so
+        concurrent or surviving sends in other keys are never disturbed.
+        """
+        for entry in attachments or []:
+            path = Path(str(entry["path"]))
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(path.unlink, missing_ok=True)
+            for directory in (path.parent, path.parent.parent):
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(directory.rmdir)
 
     async def on_message(self, message: discord.Message) -> None:
         if (

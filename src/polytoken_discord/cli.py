@@ -9,7 +9,9 @@ import fcntl
 import logging
 import os
 import signal
+import sqlite3
 import sys
+import uuid
 from pathlib import Path
 
 from . import __version__
@@ -182,6 +184,101 @@ async def serve(config_path: Path) -> None:
             await runtime.close()
 
 
+def _readable_sources(paths: list[str], limit_bytes: int) -> list[Path]:
+    """Resolve and size-check source files before staging (blocking disk IO).
+
+    Runs in a worker thread from the async CLI entry point; rejection happens
+    here so nothing is staged when any file is missing or oversized.
+    """
+    sources = [Path(value).expanduser().resolve() for value in paths]
+    total = 0
+    for source in sources:
+        if not source.is_file():
+            raise ConfigurationError(f"Not a readable file: {source}")
+        size = source.stat().st_size
+        if size > limit_bytes:
+            raise ConfigurationError(
+                f"{source.name} exceeds the configured attachment limit "
+                f"({limit_bytes} bytes)."
+            )
+        total += size
+        if total > limit_bytes:
+            raise ConfigurationError(
+                f"The selected files exceed the total attachment limit "
+                f"({limit_bytes} bytes)."
+            )
+    return sources
+
+
+async def send_file(config_path: Path, args: argparse.Namespace) -> None:
+    """Queue files for asynchronous delivery by the running bridge process.
+
+    The CLI only stages file copies and enqueues one outbox row; it never
+    touches the Discord token and never talks to Discord. Delivery, retries,
+    and staged-file cleanup happen inside the gateway process that owns the
+    database (see send_outbox in discord_client.py).
+    """
+    from .storage import Store, stage_outbound_files
+
+    settings = load_settings(config_path)
+    sources = await asyncio.to_thread(
+        _readable_sources, args.files, settings.attachment_limit_bytes
+    )
+    key = uuid.uuid4().hex
+    store = None
+    try:
+        store = await Store.open(settings.database)
+        if args.channel is not None:
+            channel_id = args.channel
+            scope = f"channel-{channel_id}"
+        else:
+            if args.session is not None:
+                session = await store.get_session(args.session)
+                if session is None:
+                    raise ConfigurationError(
+                        f"Unknown session: {args.session}"
+                    )
+            else:
+                session = await store.latest_session()
+                if session is None:
+                    raise ConfigurationError(
+                        "No --channel or --session was given and the bridge "
+                        "has no sessions yet; pass --channel explicitly."
+                    )
+                print(
+                    f"No --channel or --session given; using the most recently "
+                    f"updated session {session['id']} (channel {session['channel_id']})."
+                )
+            channel_id = session["channel_id"]
+            scope = session["id"]
+        staged = stage_outbound_files(
+            settings.attachment_directory,
+            scope,
+            key,
+            sources,
+            limit_bytes=settings.attachment_limit_bytes,
+        )
+        await store.add_outbox(
+            key,
+            channel_id,
+            args.caption or "",
+            {"source": "send-file"},
+            staged,
+        )
+    except sqlite3.OperationalError as exc:
+        raise ConfigurationError(
+            f"The state database is busy; try again shortly: {exc}"
+        ) from exc
+    finally:
+        if store is not None:
+            await store.close()
+    print(
+        f"Queued {len(staged)} file(s) for channel {channel_id} "
+        f"(outbox key {key}); staged under {settings.attachment_directory / scope / 'out' / key}. "
+        "The running bridge delivers it on its next outbox poll."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="A project-aware Discord client for Polytoken."
@@ -199,6 +296,36 @@ def main(argv: list[str] | None = None) -> int:
         help="Validate configuration and the pinned runtime without contacting Discord",
     )
     commands.add_parser("serve", help="Run the Discord gateway in the foreground")
+    send_file_parser = commands.add_parser(
+        "send-file",
+        help="Queue file attachments for delivery through the bridge outbox",
+        description=(
+            "Stage file copies and enqueue one outbox row; the running bridge "
+            "process delivers them to Discord asynchronously. Never contacts "
+            "Discord and never reads the bot token."
+        ),
+    )
+    send_file_parser.add_argument(
+        "--channel",
+        type=int,
+        help="Discord channel id to deliver to (mutually exclusive with --session)",
+    )
+    send_file_parser.add_argument(
+        "--session",
+        help="Bridge session uuid; its bound channel receives the files",
+    )
+    send_file_parser.add_argument(
+        "--file",
+        dest="files",
+        action="append",
+        required=True,
+        help="Path of a file to send; repeat for multiple attachments",
+    )
+    send_file_parser.add_argument(
+        "--caption",
+        default="",
+        help="Optional message text sent alongside the files",
+    )
     args = parser.parse_args(argv)
     os.umask(0o077)
     logging.basicConfig(
@@ -215,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"Created {path}. Set your guild/owner IDs and project paths, and provide DISCORD_BOT_TOKEN in the environment."
             )
+        elif args.command == "send-file":
+            asyncio.run(send_file(args.config, args))
         else:
             asyncio.run(
                 doctor(args.config) if args.command == "doctor" else serve(args.config)

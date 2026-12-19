@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterable
@@ -44,6 +46,7 @@ _JSON_FIELDS = frozenset(
         "payload",
         "answer",
         "previous_selection",
+        "attachments",
     }
 )
 _SCHEMA = """
@@ -101,6 +104,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     channel_id INTEGER NOT NULL,
     content TEXT NOT NULL,
     metadata TEXT NOT NULL DEFAULT '{}',
+    attachments TEXT,
     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'dead')),
     discord_message_id INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
@@ -199,6 +203,68 @@ def _chunks(text: str, limit: int = 1900) -> Iterable[str]:
         yield "".join(chunk)
 
 
+def sanitize_filename(name: str) -> str:
+    """Normalize a supplied filename the same way inbound uploads are."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)[:120] or "file"
+
+
+def stage_outbound_files(
+    attachment_directory: Path,
+    scope: str,
+    key: str,
+    sources: Iterable[Path],
+    *,
+    limit_bytes: int | None = None,
+) -> list[dict]:
+    """Copy source files into the bridge-managed outbound staging area.
+
+    Outbound layout: <attachment_directory>/<scope>/out/<key>/<sanitized-name>,
+    where scope is the bridge session id (or a channel-<id> fallback when the
+    sender has no session). This sits beside the inbound per-session layout so
+    one attachment_directory holds both directions. The bridge owns the staged
+    copies for the whole outbox lifecycle: retries re-read the same bytes,
+    send_outbox deletes them only after the message is delivered, and a source
+    file that changes or disappears mid-queue cannot corrupt a pending send.
+
+    When limit_bytes is given, per-file and total sizes are validated before
+    anything is copied. Returns one {"path", "filename"} entry per source for
+    the outbox row's attachments column.
+    """
+    resolved = [Path(source).expanduser().resolve() for source in sources]
+    if limit_bytes is not None:
+        total = 0
+        for source in resolved:
+            if not source.is_file():
+                raise ValueError(f"Cannot stage a missing file: {source}")
+            size = source.stat().st_size
+            if size > limit_bytes:
+                raise ValueError(
+                    f"File exceeds the configured attachment limit: {source.name}"
+                )
+            total += size
+            if total > limit_bytes:
+                raise ValueError(
+                    "Files exceed the configured total attachment limit."
+                )
+    directory = attachment_directory / scope / "out" / key
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staged: list[dict] = []
+    used: set[str] = set()
+    for source in resolved:
+        base = sanitize_filename(source.name)
+        stem, suffix = Path(base).stem, Path(base).suffix
+        name, counter = base, 1
+        while name in used:
+            name = f"{stem}-{counter}{suffix}"
+            counter += 1
+        used.add(name)
+        destination = directory / name
+        shutil.copyfile(source, destination)
+        destination.chmod(0o600)
+        staged.append({"path": str(destination), "filename": name})
+    return staged
+
+
 class Store:
     """A serialized asynchronous connection to the gateway's SQLite database."""
 
@@ -220,6 +286,14 @@ class Store:
             await connection.execute("PRAGMA journal_mode = WAL")
             await connection.execute("PRAGMA synchronous = FULL")
             await connection.executescript(_SCHEMA)
+            # Databases created before outbound attachments existed lack the
+            # column; add it in place instead of requiring a state reset.
+            async with connection.execute("PRAGMA table_info(outbox)") as cursor:
+                columns = {row["name"] for row in await cursor.fetchall()}
+            if "attachments" not in columns:
+                await connection.execute(
+                    "ALTER TABLE outbox ADD COLUMN attachments TEXT"
+                )
         except BaseException:
             await connection.close()
             raise
@@ -368,6 +442,13 @@ class Store:
     async def list_sessions(self) -> list[dict]:
         async with self._lock:
             return await self._all("SELECT * FROM sessions ORDER BY created_at, id")
+
+    async def latest_session(self) -> dict | None:
+        """The most recently updated session, for callers targeting "the current one"."""
+        async with self._lock:
+            return await self._one(
+                "SELECT * FROM sessions ORDER BY updated_at DESC, id LIMIT 1"
+            )
 
     async def rotate_session(self, channel_id: int) -> dict:
         """Create a fresh local session; preserve the previous session and work."""
@@ -643,30 +724,50 @@ class Store:
             )
 
     async def _insert_outbox(
-        self, key: str, channel_id: int, content: str, metadata: Any = None
+        self,
+        key: str,
+        channel_id: int,
+        content: str,
+        metadata: Any = None,
+        attachments: Any = None,
     ) -> dict:
         metadata = {} if metadata is None else metadata
         existing = await self._one("SELECT * FROM outbox WHERE key = ?", (key,))
         if existing is not None:
-            if (existing["channel_id"], existing["content"], existing["metadata"]) != (
-                channel_id,
-                content,
-                metadata,
-            ):
+            if (
+                existing["channel_id"],
+                existing["content"],
+                existing["metadata"],
+                existing["attachments"],
+            ) != (channel_id, content, metadata, attachments):
                 raise StorageError(f"Outbox key reused with different content: {key}")
             return existing
         await self._connection.execute(
-            "INSERT INTO outbox (key, channel_id, content, metadata, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (key, channel_id, content, _json(metadata), time.time()),
+            "INSERT INTO outbox (key, channel_id, content, metadata, attachments, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                key,
+                channel_id,
+                content,
+                _json(metadata),
+                None if attachments is None else _json(attachments),
+                time.time(),
+            ),
         )
         return await self._one("SELECT * FROM outbox WHERE key = ?", (key,))
 
     async def add_outbox(
-        self, key: str, channel_id: int, content: str, metadata: Any = None
+        self,
+        key: str,
+        channel_id: int,
+        content: str,
+        metadata: Any = None,
+        attachments: Any = None,
     ) -> dict:
         async with self._transaction():
-            return await self._insert_outbox(key, channel_id, content, metadata)
+            return await self._insert_outbox(
+                key, channel_id, content, metadata, attachments
+            )
 
     async def pending_outbox(
         self, limit: int = 50, now: float | None = None
